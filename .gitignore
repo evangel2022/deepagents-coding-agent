@@ -1,0 +1,21 @@
+# Python / uv
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest-tmp/
+pytest-cache-files-*/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# DCA runtime state in this repository (tests use temp workspaces)
+.dca/
+.tmp_*/
+scratch_*.py
+
+# OS
+Thumbs.db
+Desktop.ini

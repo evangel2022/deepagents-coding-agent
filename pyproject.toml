@@ -1,0 +1,69 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dca"
+version = "0.1.0"
+description = "DeepAgents coding CLI minimal execution kernel (approval-only, no OS sandbox)"
+readme = "README.md"
+requires-python = ">=3.11,<4"
+license = { text = "MIT" }
+authors = [{ name = "DCA contributors" }]
+dependencies = [
+  "deepagents>=0.7.32,<0.8",
+  "langchain>=1.4.7,<2",
+  "langchain-core>=1.7.0,<2",
+]
+
+[project.optional-dependencies]
+openai = ["langchain-openai>=1.0,<2"]
+
+[project.scripts]
+dca = "dca.cli.main:main"
+
+[dependency-groups]
+dev = [
+  "coverage>=7.14,<8",
+  "mypy>=2.1,<3",
+  "pytest>=9.1,<10",
+  "pytest-asyncio>=1.4,<2",
+  "ruff>=0.15,<0.16",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dca"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra -p no:cacheprovider"
+markers = [
+  "windows_only: test requires Windows",
+  "slow: test spawns a real subprocess or takes noticeable time",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = [".venv", ".pytest-tmp", "tests/.tmp_parent", "tests/pytest-of-*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "T20", "ARG", "SIM"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ARG001", "ARG002"]
+"scripts/**" = ["T20"]
+"src/dca/cli/**" = ["T20"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src"]
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["deepagents.*", "langchain.*", "langgraph.*"]
+ignore_missing_imports = true

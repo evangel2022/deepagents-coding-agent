@@ -1,0 +1,276 @@
+"""CLI entry point.
+
+The CLI only talks to the Session layer (ARCHITECTURE.md R6).  It renders
+events, collects the final result, and maps the session status to an exit code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from dca import __version__
+from dca.cli.approval import ConsoleApprovalHandler
+from dca.cli.render import EventRenderer
+from dca.config import (
+    DEFAULT_APPROVAL_TIMEOUT_S,
+    DEFAULT_COMMAND_TIMEOUT_S,
+    DEFAULT_MAX_STEPS,
+    DEFAULT_SESSION_TIMEOUT_S,
+    DEFAULT_TEST_TIMEOUT_S,
+    SECURITY_BANNER,
+    SecurityLevel,
+)
+from dca.diagnostics import default_workspace, run_doctor
+from dca.errors import EXIT_FAILURE, DcaError
+from dca.session import SessionConfig, SessionResult, TaskSessionManager
+
+EXIT_CANCELLED = 130
+
+
+def _configure_stdio() -> None:
+    """Make Chinese output readable when stdout/stderr are pipes on Windows."""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dca",
+        description="DeepAgents coding CLI — approval-only minimal execution kernel",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="提交一条编程任务")
+    run.add_argument("task", nargs="*", help="任务文本（与 --task-file 二选一）")
+    run.add_argument("--task-file", type=Path, help="从 UTF-8 文件读取任务")
+    run.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
+    run.add_argument("--model", default=None, help="模型标识，如 anthropic:claude-sonnet-4-5")
+    run.add_argument(
+        "--security-level",
+        choices=[level.value for level in SecurityLevel],
+        default=SecurityLevel.L1.value,
+        help="安全等级；v1 只实现 L1 strict-approval",
+    )
+    run.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="最大模型步数")
+    run.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_SESSION_TIMEOUT_S,
+        help="会话超时秒数（看门狗；不中断已发出的模型请求）",
+    )
+    run.add_argument(
+        "--approval-timeout",
+        type=float,
+        default=DEFAULT_APPROVAL_TIMEOUT_S,
+        help="单次审批等待秒数，超时视为拒绝",
+    )
+    run.add_argument(
+        "--command-timeout",
+        type=float,
+        default=DEFAULT_COMMAND_TIMEOUT_S,
+        help="命令默认超时秒数",
+    )
+    run.add_argument(
+        "--test-timeout",
+        type=float,
+        default=DEFAULT_TEST_TIMEOUT_S,
+        help="测试默认超时秒数",
+    )
+    run.add_argument("--read-only", action="store_true", help="禁止写文件与执行命令")
+    run.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="不询问审批；所有 ASK 一律拒绝（fail closed）",
+    )
+    run.add_argument("--quiet", action="store_true", help="不打印进度事件（仍打印结果）")
+
+    doctor = sub.add_parser("doctor", help="自检环境与依赖")
+    doctor.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
+    doctor.add_argument("--model", default=None, help="模型标识（仅用于显示配置状态）")
+    return parser
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    model: Any | None = None,
+    approval_handler: Any | None = None,
+) -> int:
+    _configure_stdio()
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+        if args.command == "run":
+            return _cmd_run(args, parser, model=model, approval_handler=approval_handler)
+        if args.command == "doctor":
+            return _cmd_doctor(args)
+        parser.error("未知命令")
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+
+def _cmd_run(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    model: Any | None,
+    approval_handler: Any | None,
+) -> int:
+    task = _read_task(args, parser)
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    if not cwd.exists() or not cwd.is_dir():
+        parser.error(f"--cwd 不是存在的目录: {cwd}")
+    if args.max_steps < 1:
+        parser.error("--max-steps 必须 >= 1")
+    for name, value in (
+        ("--timeout", args.timeout),
+        ("--approval-timeout", args.approval_timeout),
+        ("--command-timeout", args.command_timeout),
+        ("--test-timeout", args.test_timeout),
+    ):
+        if value <= 0:
+            parser.error(f"{name} 必须 > 0")
+
+    selected_model = model if model is not None else (args.model or None)
+    if selected_model is None:
+        env_model = os.environ.get("DCA_MODEL")
+        selected_model = env_model if env_model else None
+    if selected_model is None:
+        parser.error("需要 --model 或环境变量 DCA_MODEL（真实模型调用未在无密钥环境中验证）")
+
+    interactive = approval_handler is not None or (not args.non_interactive and sys.stdin.isatty())
+    handler = approval_handler
+    if handler is None and interactive:
+        handler = ConsoleApprovalHandler()
+
+    print(SECURITY_BANNER, file=sys.stderr)
+    if not interactive and not args.non_interactive:
+        print(
+            "警告: stdin 不是 TTY，无法进行人工审批；需要审批的操作将被拒绝。",
+            file=sys.stderr,
+        )
+    renderer = EventRenderer(quiet=args.quiet)
+    config = SessionConfig(
+        task=task,
+        workspace_root=cwd,
+        model=selected_model,
+        security_level=SecurityLevel(args.security_level),
+        max_steps=args.max_steps,
+        session_timeout_s=args.timeout,
+        approval_timeout_s=args.approval_timeout,
+        command_timeout_s=args.command_timeout,
+        test_timeout_s=args.test_timeout,
+        read_only=args.read_only,
+        interactive=interactive,
+        approval_handler=handler,
+        event_subscriber=renderer,
+    )
+    try:
+        result = TaskSessionManager().run(config)
+    except KeyboardInterrupt:
+        print("已取消（Ctrl-C）。", file=sys.stderr)
+        return EXIT_CANCELLED
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    _print_result(result)
+    return result.exit_code
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else default_workspace()
+    configured = bool(args.model or os.environ.get("DCA_MODEL"))
+    report = run_doctor(cwd, model_configured=configured)
+    print("\n".join(report.lines))
+    return 0 if report.ok else EXIT_FAILURE
+
+
+def _read_task(args: argparse.Namespace, parser: argparse.ArgumentParser) -> str:
+    positional = " ".join(args.task).strip()
+    if args.task_file is not None and positional:
+        parser.error("任务文本与 --task-file 不能同时使用")
+    if args.task_file is not None:
+        try:
+            text: str = str(args.task_file.read_text(encoding="utf-8")).strip()
+        except OSError as exc:
+            parser.error(f"无法读取 --task-file: {exc}")
+        except UnicodeDecodeError as exc:
+            parser.error(f"--task-file 不是 UTF-8: {exc}")
+        if not text:
+            parser.error("--task-file 内容为空")
+        return text
+    if not positional:
+        parser.error('缺少任务文本：dca run "<task>" 或 --task-file <path>')
+    return positional
+
+
+def _print_result(result: SessionResult) -> None:
+    print("")
+    print("=" * 72)
+    print(f"会话: {result.session_id}")
+    print(f"状态: {result.status.value}")
+    print(f"模型: {result.model_label}")
+    if result.final_message:
+        print("")
+        print(result.final_message)
+
+    print("")
+    print("文件变更摘要:")
+    if not result.changes:
+        print("  (无)")
+    else:
+        for index, change in enumerate(result.changes):
+            marker = "A" if change.created else "M"
+            print(f"  {marker} {change.path} (+{change.added_lines}/-{change.removed_lines})")
+            if change.diff:
+                print("")
+                print(f"--- diff {index + 1}: {change.path} ---")
+                print(change.diff)
+
+    print("")
+    print("测试结果:")
+    if not result.tests:
+        print("  (未运行测试)")
+    else:
+        for test in result.tests:
+            summary = test.summary
+            if summary is None:
+                print(
+                    f"  {test.command_id}: exit={test.exit_code} parser={test.parser} "
+                    "(未能解析，未编造计数)"
+                )
+            else:
+                print(
+                    f"  {test.command_id}: exit={test.exit_code} "
+                    f"passed={summary.get('passed')} failed={summary.get('failed')} "
+                    f"skipped={summary.get('skipped')} errors={summary.get('errors')}"
+                )
+                failed = summary.get("failed_tests") or []
+                for name in failed:
+                    print(f"    FAILED {name}")
+
+    print("")
+    print(f"拒绝的操作: {result.denials}")
+    if result.error:
+        print(f"错误: {result.error.get('error_type')}: {result.error.get('message')}")
+    if result.audit_degraded:
+        print("警告: 审计日志降级，无法完整复盘。")
+    if result.audit_path:
+        print(f"审计日志: {result.audit_path}")
+    print(f"退出码: {result.exit_code}")
+    print("=" * 72)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
