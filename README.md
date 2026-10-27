@@ -1,0 +1,348 @@
+# DCA · DeepAgents Coding CLI（最小执行内核）
+
+- 版本：0.1.0
+- 状态：**可运行的最小内核**（Windows CLI，单 Agent，串行工具）
+- 引擎：DeepAgents `0.7.32` + LangGraph `1.2.18`
+- 安全等级：**L1 strict-approval**（审批 + 路径策略 + 审计）
+
+> 本项目的研究依据在 `E:\codex-research`（只读）。设计基线见 `AGENTS.md`、
+> `ARCHITECTURE.md`、`SECURITY.md`、`adr/001-engine-choice.md` 与 `specs/`。
+
+---
+
+## 1. 这是什么
+
+一个本机编程 Agent CLI：
+
+- 接收一条编程任务；
+- 在显式指定的工作区中读取/搜索/修改文件；
+- 在人工审批或策略白名单下执行 argv 命令、运行测试；
+- 显示 Agent 进度、文件变更 Diff、测试结果；
+- 返回明确的退出码；
+- 把事件写入 `.dca/sessions/<id>/events.jsonl`。
+
+首版是**单 Agent、串行工具执行**，没有多 Agent、云端执行或桌面 UI。
+
+---
+
+## 2. 安全定位（必读）
+
+**L1 不是操作系统级沙箱。** 它只提供：
+
+- 文件工具的路径边界（工作区内、拒绝受保护路径、拒绝符号链接/junction 越界）；
+- 命令审批 / 命令白名单；
+- 命令超时、取消与 best-effort 进程树终止；
+- 环境变量白名单；
+- JSONL 审计与密钥打码。
+
+**不能**声称：
+
+- 已批准的子进程不能访问工作区外文件（它能；测试 `test_shell_is_not_an_os_sandbox` 明确证明了这一点）；
+- 网络被阻断；
+- 取消后一定没有残留进程（Windows 进程树终止是 best-effort）；
+- 审批等于安全（审批只保证“人有机会拒绝”）。
+
+启动时 CLI 会打印以上等级与“未启用”项；`dca doctor` 也会如实显示。
+
+---
+
+## 3. 环境与安装
+
+已在 Windows 10 Enterprise / Python 3.12.13 / uv 0.12.3 上实际验证。
+
+```powershell
+cd E:\deepagents-coding-agent
+uv sync --all-groups
+uv run dca doctor
+uv run dca --version
+```
+
+`.python-version` 固定为 `3.12.13`；`pyproject.toml` 声明 `requires-python = ">=3.11,<4"`。
+DeepAgents 0.7.32 的 PyPI 元数据支持 3.11–3.14，但本仓库只在 3.12.13 上执行过测试。
+
+如果 `uv` 缓存目录不可写，可临时指定工作区内缓存：
+
+```powershell
+$env:UV_CACHE_DIR = "$PWD\.uv-cache"
+uv sync --all-groups
+```
+
+---
+
+## 4. 模型配置
+
+`dca run` **必须**显式指定模型。以下模型名只是 `provider:model` 格式示例，
+具体名称与可用性以 provider 文档为准（本机已做一次 DeepSeek smoke，其他 provider 未验证）：
+
+```powershell
+# DeepAgents 自带 anthropic / google-genai provider
+uv run dca run "读取 README 并总结" --cwd . --model anthropic:claude-sonnet-4-5
+
+# 或使用环境变量
+$env:DCA_MODEL = "anthropic:claude-sonnet-4-5"
+uv run dca run "把 hello.txt 中的 world 改成 DCA" --cwd .
+```
+
+OpenAI provider 需要额外安装可选依赖：
+
+```powershell
+uv sync --extra openai
+uv run dca run "..." --model openai:gpt-5
+```
+
+DeepSeek 可通过 OpenAI-compatible 端点运行（2026-10-28 已用一个临时工作区做过
+真实模型 smoke；交互式审批 UI 未在无 TTY 环境验证）：
+
+```powershell
+uv sync --all-groups --extra openai
+$env:OPENAI_API_KEY = "<your-deepseek-key>"
+$env:OPENAI_BASE_URL = "https://api.deepseek.com/v1"
+uv run dca run "读取 README 并总结" --cwd . --model openai:deepseek-chat
+```
+
+模型 API key 由对应 LangChain provider 读取其标准环境变量（例如
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`）。
+
+> **模型验证状态**：2026-10-28 已用 DeepSeek 的 OpenAI-compatible endpoint
+> 通过 `ChatOpenAI` 手工跑通一次真实任务（见 §7.2）；Anthropic/OpenAI 等 provider
+> 未验证。模型名与 API key 由用户环境负责；key 不写入仓库或事件日志。
+
+---
+
+## 5. CLI
+
+```text
+dca run [task ...] [--task-file PATH] [--cwd DIR] [--model MODEL]
+        [--security-level L1] [--max-steps N] [--timeout SECONDS]
+        [--approval-timeout SECONDS] [--command-timeout SECONDS]
+        [--test-timeout SECONDS] [--read-only] [--non-interactive] [--quiet]
+
+dca doctor [--cwd DIR] [--model MODEL]
+```
+
+| 参数 | 说明 |
+|---|---|
+| `task` / `--task-file` | 二选一；任务文本必须非空 |
+| `--cwd` | 工作区根目录；必须是已存在的目录 |
+| `--model` / `DCA_MODEL` | 必填的模型标识 |
+| `--security-level` | v1 只实现 `L1`；传 `L0` 是用法错误 |
+| `--max-steps` | 图递归上限的步数预算（默认 20） |
+| `--timeout` | 会话看门狗（默认 1800s）；**不能中断已发出的模型请求** |
+| `--approval-timeout` | 单次审批等待（默认 600s），超时视为拒绝 |
+| `--read-only` | 禁止写文件与执行命令 |
+| `--non-interactive` | 不询问审批；所有 ASK 一律拒绝 |
+| `--quiet` | 不打印进度事件，仍打印最终结果 |
+
+退出码：
+
+| 码 | 含义 |
+|---|---|
+| `0` | 会话 `completed`（即使有工具被拒绝，只要 Agent 正常结束） |
+| `2` | 用法/参数错误 |
+| `3` | 保留给策略拒绝（当前工具拒绝不会终止会话，通常返回 0） |
+| `4` | 会话失败、策略文件损坏、预算/超时耗尽 |
+| `130` | 用户取消（Ctrl-C） |
+
+### 5.1 审批
+
+- 交互式 TTY 下，写文件/执行命令会打印完整参数并询问 `y/n/a`；
+- `a` = 本会话同工具 + 同 `args_hash` 自动允许（缓存在 Permission 内，模型不可访问）；
+- `--non-interactive`、stdin 非 TTY、审批通道异常、超时、Ctrl-C 都**拒绝**；
+- 审批事件记录 `approval.requested` / `approval.resolved`；
+- 审批参数在执行前重新计算 `args_hash`，不一致会 `approval.mismatch` 并拒绝。
+
+### 5.2 进度与结果
+
+- 进度事件写到 stderr（`[session]`、`[tool]`、`[approval]`、`[diff]`、`[test]`）；
+- 最终消息、文件变更摘要、完整 Diff、测试结果写到 stdout；
+- 审计 JSONL 位于 `<workspace>\.dca\sessions\<session-id>\events.jsonl`；
+- **审计只保存 Diff 摘要（`diff_chars`），完整 Diff 只在 CLI 输出/内存事件中**，避免把整个文件内容写进日志。
+
+---
+
+## 6. 命令策略与测试命令
+
+策略文件是 `<workspace>\.dca\policy.toml`（可选）。缺失时使用严格默认：**没有命令被自动允许**。
+
+```toml
+[exec]
+# 精确 argv 前缀匹配；也可以用字符串（shlex 解析）
+allow_commands = [
+  ["git", "status"],
+  ["git", "diff"],
+  ["python", "-m", "pytest", "-q"],
+]
+
+[test.commands.unit]
+argv = ["python", "-m", "pytest", "-q"]
+timeout_s = 600
+```
+
+- `run_command` 只接受显式 `argv` 数组，`uses_shell=True` 被拒绝；
+- 未命中 `allow_commands` 的命令一律 `ASK`；非交互则拒绝；
+- `run_tests` 只能使用策略里已配置的 `command_id`，模型不能自由拼测试命令；
+- 模型可见工具固定为：`read_file`、`search`、`edit_file`、`run_command`、`run_tests`。
+
+> **测试命令解析**：`argv[0]` 必须能被 `ExecutionService` 的白名单环境解析。
+> 如果未把 `.venv\Scripts` 放进 `PATH`，`python` 可能指向系统解释器而不是项目 venv；
+> 建议在策略中使用绝对解释器路径（本次 smoke 使用 `.venv\Scripts\python.exe`）。
+
+受保护路径（文件工具读写都拒绝）：
+
+```text
+<workspace>/.git/**
+<workspace>/.dca/**
+<workspace>/.env, .env.*, *.pem, *.key, id_rsa*
+```
+
+---
+
+## 7. 测试与真实验证
+
+Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
+（同样在临时工作区内，不触碰真实用户文件、不访问网络）。
+
+```powershell
+uv run python -m pytest -q
+# 110 passed, exit 0
+
+uv run python -m coverage run --source=src/dca -m pytest -q
+uv run python -m coverage report
+# TOTAL 85%；permission 96%，workspace 87%，execution 82%
+
+uv run ruff format --check src tests
+# exit 0
+
+uv run ruff check src tests
+# exit 0
+
+uv run mypy src
+# Success: no issues found in 27 source files
+```
+
+覆盖的验收场景：
+
+| 验收项 | 测试 |
+|---|---|
+| CLI 参数验证 / 退出码 | `tests/unit/test_cli_args.py`、`tests/e2e/test_cli.py` |
+| Agent Adapter 成功/失败 | `tests/integration/test_agent_adapter.py` |
+| DeepAgents 内置工具不可执行 | `tests/integration/test_deepagents_contract.py` |
+| 工作区内读取/修改/Diff | `tests/integration/test_session.py` |
+| 越界、前缀混淆、保留名、ADS、URL 编码 | `tests/unit/test_workspace.py` |
+| 符号链接/junction 越界 | `tests/unit/test_workspace.py`（symlink/junction 测试通过，未 skip） |
+| 未批准命令不执行 | `tests/integration/test_session.py` |
+| 命令超时/取消/失败退出码 | `tests/unit/test_execution.py` |
+| 环境变量白名单 | `tests/unit/test_execution.py` |
+| 测试摘要（pytest） | `tests/integration/test_session.py` |
+| 审计打码/完整 Diff 不入日志 | `tests/unit/test_events.py`、`test_session.py` |
+| Shell 越权边界（证明无 OS 隔离） | `tests/unit/test_execution.py::test_shell_is_not_an_os_sandbox` |
+| 架构 import 方向 | `tests/architecture/test_imports.py` |
+
+无 skip；测试环境为 Windows，symlink/junction 越界测试实际执行。
+
+### 7.1 框架契约（A1/A2）
+
+- `create_deep_agent` 在 `deepagents 0.7.32` 上可构建并执行；
+- `HarnessProfile.excluded_tools` 只影响模型可见工具，**不是安全边界**：编译后的工具节点仍保留内置工具入口；
+- 因此 Adapter 额外用自定义 `FilesystemMiddleware` 移除内置工具，并在构建时检查工具节点的工具集合与实现对象；
+- 检查失败时 `InternalError`，拒绝启动（fail closed）。
+
+### 7.2 真实模型 smoke（2026-10-28，手工）
+
+- 模型：`--model openai:deepseek-chat`，经 DeepAgents `init_chat_model` 解析；
+- 端点：`OPENAI_BASE_URL=https://api.deepseek.com/v1`（OpenAI-compatible），
+  需要 `uv sync --all-groups --extra openai`；
+- 任务：在临时工作区修复 `calculator.py` 的 `add` 减法 bug，并运行 `unit` 测试；
+- 结果：会话 `s-06269ffd708b`，退出码 `0`；`edit_file` 生成 1 行 Diff；
+  `run_tests` 解析到 `exit=0 passed=1 failed=0`；
+- 审批：当前验证终端不是 TTY，使用受控的内存审批处理器允许了本次 demo 的写/测试；
+  这不等于验证了交互式 `y/n/a` UI；
+- 该 smoke 不纳入自动测试套件，不保存 API key；临时 demo 工作区已清理。
+
+---
+
+## 8. 代码结构
+
+```text
+src/dca/
+├── __main__.py              # python -m dca
+├── cli/                     # 参数、渲染、终端审批
+├── session/                 # 生命周期、状态、终态事件
+├── agent/                   # DeepAgents 适配、工具节点校验
+├── tools/                   # 5 个工具（唯一调用 Workspace/Execution 的层）
+├── services/
+│   ├── workspace.py         # 路径边界、读、原子写、搜索、Diff
+│   ├── execution.py         # argv 进程、超时、取消、Job Object/taskkill
+│   ├── permission.py        # allow/deny/ask/error、审批、args_hash、缓存
+│   └── policy.py            # .dca/policy.toml
+├── events/                  # 事件总线、JSONL、打码
+└── persistence/             # 说明：MVP 仅 JSONL 审计，无 checkpoint
+```
+
+依赖方向遵循 `ARCHITECTURE.md` R1–R6：CLI 只调用 Session；Agent Adapter 不直接读写文件/起进程；Workspace/Execution 不做 allow/deny；EventSystem 不反向调用业务模块。
+
+**有意偏离**：审批没有实现成 LangGraph guard 节点，而是在 Tool Layer 执行前同步询问 ApprovalService。副作用发生在审批之后，且没有使用 `interrupt()`/checkpoint 恢复，因此不会出现“恢复时重跑副作用”。该偏离在 `ARCHITECTURE.md`/`SECURITY.md` 中有记录。
+
+---
+
+## 9. 已实现 / 未实现
+
+### 已实现
+
+- CLI `run` / `doctor` / `--version`，参数校验与退出码；
+- DeepAgents Adapter + fake model 可测试性；
+- 工作区路径解析、越界/符号链接拒绝、受保护路径；
+- 原子写、`expected_sha256` 乐观锁、CRLF 保留、Diff；
+- 文件读取（行号、截断、二进制检测、编码降级）；
+- search：list / glob / grep；
+- 命令执行：argv-only、cwd 边界、超时、取消、输出截断、环境白名单、Job Object/taskkill；
+- 审批：允许/拒绝/超时/取消/通道异常/参数篡改；
+- JSONL 审计、密钥打码、完整 Diff 不入审计；
+- 110 个测试、覆盖率 85%。
+
+### 未实现（明确边界）
+
+| 项 | 现状/原因 |
+|---|---|
+| checkpoint / resume | 未实现；`dca resume` 不存在 |
+| 外部 `dca cancel <id>` | 未实现；Ctrl-C 取消当前进程 |
+| LangGraph guard 节点 / `interrupt()` | 未使用；同步审批已在 Tool Layer 收口 |
+| L0 安全等级 | 未实现；只接受 L1 |
+| OS 文件/网络隔离 | 未实现，且文档/UI 明确声明 |
+| `apply_patch` / 删除工具 | 未实现；只有 `edit_file` |
+| 流式 token 输出 | 未实现；进度是工具/会话事件级 |
+| 模型请求自动重试 | 未实现 |
+| 多 Agent / 子 Agent | 未实现；GP subagent 被禁用 |
+| 审批中的完整 Diff 预览 | 未实现；显示路径/模式/长度，执行后显示 Diff |
+| 非 pytest 测试解析 | 未实现；只用 pytest 文本解析，失败则 `parser=raw` |
+| `search` 跟随符号链接 | 默认不跟随 |
+| JSON 输出 / 机器可读事件流 | 未实现 |
+
+---
+
+## 10. 已知风险与限制
+
+1. **审批不是沙箱**：测试证明已批准子进程可写工作区外文件；网络也未隔离。
+2. **路径检查存在 TOCTOU 窗口**：`resolve()` 与实际 `open()` 之间，符号链接可能被替换；MVP 不做 OS 级锁定。
+3. **进程树终止是 best-effort**：Job Object 失败时降级为 `taskkill /T /F`；若仍失败会记录 `proc.tree_kill_degraded`，但不保证孙进程全部消失。
+4. **会话超时不能中断已发出的模型调用**：看门狗只能取消待审批/运行中的命令；模型请求返回后才判定超时。
+5. **审批缓存**：用户选择 `a` 后，同工具 + 同 `args_hash` 不再询问；若模型重复相同参数，可能重复写同一文件。
+6. **审计输出**：工具 stdout/stderr 以 8 KiB 块入审计，密钥打码是启发式；不能保证覆盖所有秘密格式。
+7. **审计日志权限**：日志文件继承工作区 ACL，未额外收紧为“仅当前用户可读”；敏感工作区应自行限制目录权限。
+8. **真实模型覆盖有限**：只做了一次 DeepSeek smoke（`deepseek-chat`，OpenAI-compatible base URL）；Anthropic/OpenAI 等未验证，模型名/API key 配置属用户环境。
+9. **自定义 `BaseChatModel`**：必须暴露 `_get_ls_params().ls_provider` 与 `model_name`，否则 Adapter 无法保证内置工具被排除，会拒绝启动。
+10. **README/文档与代码同步**：本 README 描述的是当前 0.1.0 内核；未实现项不会伪装成已实现。
+
+---
+
+## 11. 开发与贡献
+
+- 开发环境、命令、提交前检查：`DEVELOPMENT.md`
+- 测试策略、fake model、验收与结果记录：`TESTING.md`
+- 模块边界与 R1–R6：`ARCHITECTURE.md`
+- 安全等级、审批、路径/命令边界：`SECURITY.md`
+- 执行闭环与工具契约：`specs/agent-execution-loop.md`、`specs/workspace-and-tools.md`
+
+本仓库当前**不是 Git 仓库**（`git status` 返回 “not a git repository”），因此没有可报告的 Git 变更集；所有生成文件均在 `E:\deepagents-coding-agent` 下。
+
+未经进一步指示，不扩展为多 Agent 平台。
