@@ -269,6 +269,9 @@ def create_credential_store() -> CredentialStore:
 
 
 def default_config_path() -> Path:
+    override = os.environ.get("DCA_CONFIG_HOME")
+    if override:
+        return Path(override).expanduser() / "config.json"
     if os.name == "nt":
         base = os.environ.get("APPDATA")
         if base:
@@ -277,6 +280,20 @@ def default_config_path() -> Path:
     if xdg:
         return Path(xdg) / "dca" / "config.json"
     return Path.home() / ".config" / "dca" / "config.json"
+
+
+def workspace_config_path(workspace_root: str | Path) -> Path:
+    """Workspace-local TUI model config.
+
+    This is the default for the TUI because restricted Windows/DSH workspaces may
+    deny the user AppData directory.  The file contains no API key, and the key
+    remains in Windows Credential Manager.
+    """
+
+    override = os.environ.get("DCA_CONFIG_HOME")
+    if override:
+        return Path(override).expanduser() / "config.json"
+    return Path(workspace_root).resolve() / ".dca" / "model-config.json"
 
 
 class ModelConfigStore:
@@ -333,7 +350,15 @@ class ModelConfigStore:
         return ModelConfig(active_profile=active, profiles=profiles)
 
     def save(self, config: ModelConfig) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ModelConfigError(
+                f"无法创建配置目录 {self.path.parent}: {exc}. "
+                "当前进程没有该目录写权限；请退出受限沙箱、切换完整权限，"
+                "或设置 DCA_CONFIG_HOME 指向可写目录。已拒绝写入，未回退到明文。",
+                error_type="config_write_failed",
+            ) from exc
         payload = {
             "version": 1,
             "active_profile": config.active_profile,
@@ -351,13 +376,28 @@ class ModelConfigStore:
             },
         }
         text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-        fd, tmp_name = tempfile.mkstemp(prefix=".dca-config-", suffix=".tmp", dir=self.path.parent)
+        try:
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".dca-config-", suffix=".tmp", dir=self.path.parent
+            )
+        except OSError as exc:
+            raise ModelConfigError(
+                f"无法创建配置文件临时文件: {exc}. 已拒绝写入，未回退到明文。",
+                error_type="config_write_failed",
+            ) from exc
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp_name, self.path)
+        except OSError as exc:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise ModelConfigError(
+                f"无法写入配置文件 {self.path}: {exc}. 旧配置保持不变，未回退到明文。",
+                error_type="config_write_failed",
+            ) from exc
         except Exception:
             with suppress(OSError):
                 os.unlink(tmp_name)
@@ -419,6 +459,7 @@ class ModelConfigService:
         config = self.load()
         old = config.profiles.get(profile.name)
         updated = profile
+        new_ref: str | None = None
         if api_key:
             new_ref = f"dca-model-{uuid.uuid4().hex}"
             self.credentials.set(new_ref, api_key)
@@ -428,7 +469,13 @@ class ModelConfigService:
         profiles = dict(config.profiles)
         profiles[updated.name] = updated
         active = updated.name if make_active else config.active_profile
-        self.store.save(ModelConfig(active_profile=active, profiles=profiles))
+        try:
+            self.store.save(ModelConfig(active_profile=active, profiles=profiles))
+        except Exception:
+            if new_ref is not None:
+                with suppress(Exception):
+                    self.credentials.delete(new_ref)
+            raise
         return updated
 
     def set_active(self, name: str) -> None:
@@ -675,4 +722,5 @@ __all__ = [
     "build_chat_model",
     "create_credential_store",
     "default_config_path",
+    "workspace_config_path",
 ]

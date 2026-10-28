@@ -105,7 +105,8 @@ def test_credential_set_failure_does_not_replace_config(tmp_path: Path) -> None:
 
 def test_config_save_failure_keeps_old_file(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
-    service = ModelConfigService(ModelConfigStore(path), MemoryCredentialStore())
+    credentials = MemoryCredentialStore()
+    service = ModelConfigService(ModelConfigStore(path), credentials)
     service.save_profile(_profile(), api_key="old")
     before = path.read_text(encoding="utf-8")
 
@@ -117,6 +118,32 @@ def test_config_save_failure_keeps_old_file(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         service.save_profile(_profile(model="new"), api_key="new")
     assert path.read_text(encoding="utf-8") == before
+    assert "new" not in credentials._values.values()
+
+
+def test_config_directory_permission_error_is_actionable(tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    service = ModelConfigService(ModelConfigStore(blocked / "config.json"), MemoryCredentialStore())
+    with pytest.raises(ModelConfigError) as exc:
+        service.save_profile(_profile(), api_key="secret")
+    assert exc.value.error_type == "config_write_failed"
+    assert "DCA_CONFIG_HOME" in str(exc.value)
+    assert "secret" not in str(exc.value)
+
+
+def test_config_home_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DCA_CONFIG_HOME", str(tmp_path / "custom"))
+    from dca.model_config import default_config_path, workspace_config_path
+
+    assert default_config_path() == tmp_path / "custom" / "config.json"
+    assert workspace_config_path(tmp_path) == tmp_path / "custom" / "config.json"
+
+
+def test_workspace_config_path_is_inside_workspace(tmp_path: Path) -> None:
+    from dca.model_config import workspace_config_path
+
+    assert workspace_config_path(tmp_path) == tmp_path.resolve() / ".dca" / "model-config.json"
 
 
 def test_unavailable_backend_never_falls_back_to_plaintext(tmp_path: Path) -> None:

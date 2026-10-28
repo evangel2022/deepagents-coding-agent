@@ -90,6 +90,22 @@ class TuiController:
     def set_approval_handler(self, handler: ApprovalHandler) -> None:
         self._approval_handler = handler
 
+    def add_allowed_file(self, path: str) -> str:
+        """Add one explicit user-approved write target for subsequent tasks."""
+        if self._busy:
+            raise UsageError("任务执行中不能修改写入范围", error_type="busy")
+        resolved = self.workspace.resolve(path)
+        if resolved.protected_rule is not None:
+            raise UsageError(
+                f"受保护路径不能加入写入范围: {resolved.relative}",
+                error_type="protected_path",
+            )
+        if resolved.logical.exists() and resolved.logical.is_dir():
+            raise UsageError("写入范围必须是文件，不是目录", error_type="target_is_directory")
+        if resolved.relative not in self.allowed_files:
+            self.allowed_files = (*self.allowed_files, resolved.relative)
+        return resolved.relative
+
     def _dispatch(self, event: TuiEvent) -> None:
         if self._event_handler is not None:
             self._event_handler(event)
@@ -280,6 +296,7 @@ class TuiController:
             f"state: {snapshot.state}",
             f"permission: {snapshot.permission}",
         ]
+        lines.append("allowed_files: " + (", ".join(self.allowed_files) or "(none)"))
         if self.last_report is not None:
             lines.append(f"last_report: {self.last_report.status.value}")
             lines.append(f"last_passed: {str(self.last_report.passed).lower()}")

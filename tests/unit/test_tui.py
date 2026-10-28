@@ -537,6 +537,56 @@ async def test_tui_settings_reset_requires_confirmation(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_tui_settings_write_failure_is_shown_without_key(tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    service = ModelConfigService(ModelConfigStore(blocked / "config.json"), MemoryCredentialStore())
+    controller = TuiController(
+        WorkspaceService(tmp_path), None, max_repairs=0, model_config=service
+    )
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/settings"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        screen = app.screen
+        screen.query_one("#model", Input).value = "m"
+        screen.query_one("#api-key", Input).value = "sk-must-not-leak"
+        await pilot.click("#save")
+        await pilot.pause()
+        status = str(screen.query_one("#settings-status").render())
+        assert "config_write_failed" in status
+        assert "DCA_CONFIG_HOME" in status
+        assert "sk-must-not-leak" not in status
+        await pilot.press("escape")
+        await pilot.pause()
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_tui_allow_adds_new_write_target(tmp_path: Path) -> None:
+    controller = TuiController(WorkspaceService(tmp_path), None, max_repairs=0)
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/allow binary_search.py"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert controller.allowed_files == ("binary_search.py",)
+        composer.text = "/status"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "binary_search.py" in "\n".join(app.query_one("#chat").transcript)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
 async def test_tui_slash_permissions_and_model(tmp_path: Path) -> None:
     controller = TuiController(WorkspaceService(tmp_path), "old:model", max_repairs=0)
     app = DcaTuiApp(controller)

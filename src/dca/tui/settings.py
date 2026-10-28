@@ -12,6 +12,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
 from dca.errors import DcaError
+from dca.events.redact import redact_text
 from dca.model_config import (
     DEFAULT_PROFILE,
     SUPPORTED_PROVIDERS,
@@ -115,9 +116,15 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
         return profile
 
     def _status(self, text: str, *, error: bool = False) -> None:
-        self.query_one("#settings-status", Static).update(text)
+        self.query_one("#settings-status", Static).update(redact_text(text))
         if error:
             self.query_one("#settings-status", Static).styles.color = "red"
+
+    @staticmethod
+    def _error_text(exc: BaseException) -> str:
+        if isinstance(exc, DcaError):
+            return f"{exc.error_type}: {exc.message}"
+        return f"{type(exc).__name__}: {exc}"
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
@@ -133,8 +140,8 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
         if button == "save":
             try:
                 updated = self.service.save_profile(profile, api_key=key or None, make_active=False)
-            except DcaError as exc:
-                self._status(str(exc), error=True)
+            except Exception as exc:  # noqa: BLE001 - never render a Textual traceback with the key
+                self._status(self._error_text(exc), error=True)
                 return
             self.dismiss(
                 {
@@ -148,8 +155,8 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
             self._status("testing (real network request)...")
             try:
                 result = await asyncio.to_thread(self.service.test_profile, profile, key or None)
-            except DcaError as exc:
-                self._status(str(exc), error=True)
+            except Exception as exc:  # noqa: BLE001
+                self._status(self._error_text(exc), error=True)
                 return
             if result.get("ok"):
                 self._status(f"OK: {result.get('response', '')}")
@@ -169,8 +176,8 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
                 return
             try:
                 self.service.clear_key(profile.name)
-            except DcaError as exc:
-                self._status(str(exc), error=True)
+            except Exception as exc:  # noqa: BLE001
+                self._status(self._error_text(exc), error=True)
                 return
             self._status("API key removed from the OS credential store.")
             self._reset_pending = False

@@ -391,11 +391,18 @@ def _cmd_tui(
         parser.error("--timeout/--approval-timeout 必须 > 0")
     explicit_model = model if model is not None else args.model
     try:
-        from dca.model_config import ModelConfigError, ModelConfigService, select_startup_model
+        from dca.model_config import (
+            ModelConfigError,
+            ModelConfigService,
+            ModelConfigStore,
+            select_startup_model,
+            workspace_config_path,
+        )
         from dca.tui.app import run_tui
         from dca.tui.controller import TuiController
 
-        service = ModelConfigService()
+        workspace = open_workspace(cwd)
+        service = ModelConfigService(ModelConfigStore(workspace_config_path(workspace.root)))
         active_profile = ""
         startup_note = ""
         selected_model: Any | None = explicit_model
@@ -411,7 +418,6 @@ def _cmd_tui(
             except ModelConfigError as exc:
                 startup_note = f"{exc.message}；使用 /settings 修复"
                 selected_model = None
-        workspace = open_workspace(cwd)
         controller = TuiController(
             workspace,
             selected_model,

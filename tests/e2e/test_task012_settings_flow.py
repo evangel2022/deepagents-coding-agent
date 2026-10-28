@@ -22,6 +22,7 @@ from dca.model_config import (
     ModelConfigStore,
     WindowsCredentialStore,
     select_startup_model,
+    workspace_config_path,
 )
 from dca.services.workspace import WorkspaceService
 from dca.tui.app import DcaTuiApp
@@ -144,7 +145,7 @@ async def test_task012_tui_settings_restart_live_local_provider(
         pytest.skip("Windows Credential Manager test")
     server, requests = local_server
     base_url = f"http://127.0.0.1:{server.server_port}/v1"
-    config_path = tmp_path / "config.json"
+    config_path = workspace_config_path(tmp_path)
     key = "dca-live-key-6f4c0b"
     credentials = WindowsCredentialStore()
     service = ModelConfigService(ModelConfigStore(config_path), credentials)

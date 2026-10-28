@@ -247,6 +247,7 @@ CLI 还向 stderr 输出 `[workflow] planning/planned/modifying/reviewing/verify
 - 审批 Modal：Allow/Always/Deny，真实调用现有 `PermissionService`；
 - `/diff` Modal：只读显示实际 unified diff；
 - `/settings`：持久化模型设置（provider、Base URL、模型、key、参数、timeout）；
+- `/allow <path>`：为后续任务明确增加允许写入的文件；
 - `/help`、`/status`、`/clear`、`/model`、`/model test`、`/review`、`/permissions`、`/cancel`、`/quit`。
 
 `Ctrl+C` 执行中向真实 Session 发送取消请求；空闲时不会退出。`Ctrl+Q` / `/quit`
@@ -260,7 +261,8 @@ CLI 还向 stderr 输出 `[workflow] planning/planned/modifying/reviewing/verify
 
 `/settings` 打开持久化模型设置：
 
-- 普通配置：`%APPDATA%\dca\config.json`；
+- 普通配置：`<workspace>\.dca\model-config.json`（TUI 默认，工作区内可写）；
+- 库级默认 `default_config_path()`：`%APPDATA%\dca\config.json`；
 - API key：Windows Credential Manager，普通配置只保存 `credential_ref`；
 - 支持多个 profile；启动优先级 `--model` > persisted active > `DCA_MODEL`；
 - 保存后创建真实模型实例，失败保留旧模型；busy 时拒绝切换；
@@ -268,6 +270,10 @@ CLI 还向 stderr 输出 `[workflow] planning/planned/modifying/reviewing/verify
 - 旧明文 `api_key` 配置会被拒绝读取，提示手动迁移。
 
 详见 [docs/MODEL_CONFIG.md](docs/MODEL_CONFIG.md)。
+
+如果工作区 `.dca` 也不可写，TUI 会显示 `config_write_failed` 而不是崩溃；
+可退出沙箱/切到完整权限，或显式设置 `DCA_CONFIG_HOME` 到可写目录。
+配置文件本身不含凭据；API Key 仍只应在 Windows Credential Manager 中。
 
 
 
@@ -328,7 +334,7 @@ Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行
 
 ```powershell
 uv run python -m pytest -q
-# 236 passed, exit 0
+# 241 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
@@ -443,7 +449,7 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 236 个测试、覆盖率 86%。
+- 241 个测试、覆盖率 86%。
 
 ### 未实现（明确边界）
 

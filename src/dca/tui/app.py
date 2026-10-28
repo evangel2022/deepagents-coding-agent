@@ -20,6 +20,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, RichLog, Static, TextArea
 
+from dca.events.redact import redact_text
 from dca.tui.approval import TuiApprovalHandler
 from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
@@ -219,6 +220,7 @@ class ChatLog(RichLog):
         self.write(Text(text, style=style))
 
     def error(self, text: str) -> None:
+        text = redact_text(text)
         self.transcript.append(f"error: {text}")
         self.write(Text(f"[error] {text}", style="bold red"))
 
@@ -302,7 +304,10 @@ class DcaTuiApp(App[None]):
         chat.system("工作区: " + str(self.controller.workspace.root))
         chat.system("模型: " + self.controller.model_label)
         if self.controller.startup_note:
-            chat.system("模型配置提示: " + self.controller.startup_note, style="yellow")
+            chat.system(
+                "模型配置提示: " + redact_text(self.controller.startup_note),
+                style="yellow",
+            )
         chat.system("输入 /help 查看命令；Enter 提交；Ctrl+C 取消当前任务。")
 
     def _from_worker(self, event: TuiEvent) -> None:
@@ -396,6 +401,16 @@ class DcaTuiApp(App[None]):
                 self.query_one("#chat", ChatLog).system(
                     "unexecuted: " + "; ".join(report.unexecuted), style="yellow"
                 )
+            if report.approvals:
+                self.query_one("#chat", ChatLog).system(
+                    "approvals/scope: " + "; ".join(report.approvals), style="yellow"
+                )
+                if any("dirty target:" in item for item in report.approvals):
+                    self.query_one("#chat", ChatLog).system(
+                        "目标已有未提交修改。若要新建文件，先用 /allow <new-file>，"
+                        "再重新提交任务；若要修改已有文件，请先合并/提交那些修改。",
+                        style="yellow",
+                    )
             if not report.passed:
                 reasons = "; ".join(report.notes) or "no passing evidence"
                 self.query_one("#chat", ChatLog).system(
@@ -418,6 +433,7 @@ class DcaTuiApp(App[None]):
                 "/model [provider:model] 查看或切换模型\n"
                 "/model test 测试当前持久化模型连接（真实网络请求）\n"
                 "/settings 打开持久化模型设置面板\n"
+                "/allow <path> 为本轮/后续任务增加一个明确允许写入的文件\n"
                 "/review 用真实 DiffReviewer 审查最后一次修改\n"
                 "/diff 查看实际 workspace Diff\n"
                 "/permissions 查看当前真实权限策略\n"
@@ -465,6 +481,19 @@ class DcaTuiApp(App[None]):
             self.push_screen(DiffScreen(self.controller.diff_text()))
         elif command == "/permissions":
             chat.system(self.controller.permissions())
+        elif command == "/allow":
+            if not argument:
+                current = ", ".join(self.controller.allowed_files) or "(none)"
+                chat.system(f"allowed files: {current}")
+            elif self._busy:
+                chat.error("任务执行中不能修改写入范围。")
+            else:
+                try:
+                    relative = self.controller.add_allowed_file(argument)
+                except Exception as exc:  # noqa: BLE001
+                    chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+                else:
+                    chat.system(f"已允许写入: {relative}")
         elif command == "/cancel":
             self.action_cancel_or_hint()
         elif command == "/quit":
@@ -497,7 +526,8 @@ class DcaTuiApp(App[None]):
                 service.set_active(name)
         except Exception as exc:  # noqa: BLE001
             self.query_one("#chat", ChatLog).error(
-                f"设置已保存但模型切换失败（旧模型保留）: {type(exc).__name__}: {exc}"
+                "设置已保存但模型切换失败（旧模型保留）: "
+                f"{redact_text(type(exc).__name__ + ': ' + str(exc))}"
             )
         else:
             self.query_one("#chat", ChatLog).system(
@@ -517,7 +547,7 @@ class DcaTuiApp(App[None]):
             try:
                 result = await asyncio.to_thread(self.controller.test_connection)
             except Exception as exc:  # noqa: BLE001
-                chat.error(f"连接测试失败: {type(exc).__name__}: {exc}")
+                chat.error(f"连接测试失败: {type(exc).__name__}: {redact_text(str(exc))}")
                 return
             if result.get("ok"):
                 chat.system(f"连接成功: {result.get('response', '')}", style="green")

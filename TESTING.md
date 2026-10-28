@@ -12,7 +12,7 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 236 passed（0 skipped）
+摘要: 241 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
@@ -385,7 +385,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  236 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+摘要:  241 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
       OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 

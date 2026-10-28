@@ -185,7 +185,7 @@ map(refresh=True) -> 新 index_id，revision + 1
 
 ## 8. 测试与评测（真实执行）
 
-完整回归：**236 passed，覆盖率 86%**（2026-10-28，Windows）。
+完整回归：**241 passed，覆盖率 86%**（2026-10-28，Windows）。
 
 代码库测试：
 

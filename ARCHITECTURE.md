@@ -15,7 +15,7 @@
 **已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 236 passed，覆盖率 86%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 241 passed，覆盖率 86%。
 
 与本文设计基线的差异：
 

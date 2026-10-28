@@ -68,6 +68,7 @@ uv run dca tui --cwd . --model openai:deepseek-chat
 | `/status` | 当前工作区、Session、Turn、模型、状态、权限 |
 | `/clear` | 只清空聊天显示；不删除 `.dca` 持久化 |
 | `/model [provider:model]` | 查看或设置下一轮模型；不验证 API key |
+| `/allow <path>` | 明确增加一个允许写入的文件；用于新建文件或用户确认的目标 |
 | `/review` | 对最后一次真实 Diff 调用 `DiffReviewer` |
 | `/diff` | 打开实际 workspace Diff 查看器 |
 | `/permissions` | 显示真实 policy/read-only/审批设置，不能扩大权限 |

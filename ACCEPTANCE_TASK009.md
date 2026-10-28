@@ -83,10 +83,10 @@ CLI
 
 ```text
 uv run python -m pytest -q
-236 passed, 0 skipped, exit 0
+241 passed, 0 skipped, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-236 passed, exit 0
+241 passed, exit 0
 uv run python -m coverage report --format=total
 87
 

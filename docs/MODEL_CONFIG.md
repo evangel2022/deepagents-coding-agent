@@ -2,13 +2,41 @@
 
 ## 配置位置
 
-默认用户配置：
+TUI 默认使用工作区内的：
 
 ```text
-%APPDATA%\dca\config.json
+<workspace>\.dca\model-config.json
 ```
 
-不会写入项目仓库或当前工作区。测试通过注入临时 `ModelConfigStore` 隔离。
+这是为了在 Windows/DSH `workspace-write` 受限沙箱下保证可写；`.dca` 是本产品状态
+目录，不写入源码文件。普通配置仍只包含非秘密字段。
+
+库级 `default_config_path()` 仍返回 `%APPDATA%\dca\config.json`；可用
+`DCA_CONFIG_HOME` 同时覆盖两者。
+
+测试通过注入临时 `ModelConfigStore` 隔离。
+
+## 受限沙箱 / 配置目录不可写
+
+在极端情况下工作区 `.dca` 也不可写，TUI 会显示 `config_write_failed`，不会让
+Textual traceback 把 API Key 打进界面。
+
+如果该目录不可写：
+
+- 优先退出受限沙箱/切换到完整权限后重启 TUI；
+- 或显式指定一个可写目录：
+
+```powershell
+$env:DCA_CONFIG_HOME = "D:\dca-config"
+dca tui
+```
+
+`DCA_CONFIG_HOME` 只改变普通配置文件位置；API Key 仍走 Windows Credential Manager。
+不要把 `DCA_CONFIG_HOME` 指向包含真实机密的共享目录。
+
+**安全提醒**：如果 API Key 曾出现在 Textual traceback、终端回滚区、截图或日志中，
+应立即在 provider 控制台撤销并轮换该 key。当前实现已捕获保存异常并阻止新的
+traceback 把 key 暴露到屏幕，但无法清除已经写入终端历史/截图的旧值。
 
 普通配置只保存：
 

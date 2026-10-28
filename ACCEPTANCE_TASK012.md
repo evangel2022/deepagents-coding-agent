@@ -11,11 +11,14 @@
 
 ## 1. 配置路径与结构
 
-默认：
+TUI 默认（用户要求工作区内可写）：
 
 ```text
-%APPDATA%\dca\config.json
+<workspace>\.dca\model-config.json
 ```
+
+库级 `default_config_path()` 仍为 `%APPDATA%\dca\config.json`；`DCA_CONFIG_HOME`
+可显式覆盖两者。
 
 示例结构：
 
@@ -136,7 +139,7 @@ ChatOpenAI(
 
 ```text
 .\.venv\Scripts\python.exe -m pytest -q
-236 passed, 0 skipped, exit 0
+241 passed, 0 skipped, exit 0
 
 coverage total: 86
 ruff format/check: exit 0
@@ -147,7 +150,7 @@ mypy: 0 issues in 57 source files
 
 ```text
 tests/unit/test_model_config.py
-15 passed
+18 passed
 ```
 
 包含：
