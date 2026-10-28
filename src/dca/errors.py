@@ -103,3 +103,53 @@ class CancelledError(DcaError):
     """The operation was cancelled by the user or a watchdog."""
 
     error_type = "cancelled"
+
+
+class PersistenceError(DcaError):
+    """The local lifecycle database is unavailable or inconsistent."""
+
+    error_type = "persistence_error"
+
+
+class SessionNotFound(PersistenceError):
+    error_type = "session_not_found"
+
+
+class TurnNotFound(PersistenceError):
+    error_type = "turn_not_found"
+
+
+class WorkspaceMismatch(PersistenceError):
+    error_type = "workspace_mismatch"
+
+
+class PolicyChangedError(PersistenceError):
+    error_type = "policy_changed"
+
+
+class IllegalTransition(DcaError):
+    error_type = "illegal_transition"
+
+
+class DuplicateRequest(DcaError):
+    error_type = "duplicate_request"
+
+
+class RecoveryConflict(PersistenceError):
+    error_type = "recovery_conflict"
+
+
+class CheckpointMissingError(DcaError):
+    error_type = "checkpoint_missing"
+
+
+class CheckpointCorruptError(DcaError):
+    error_type = "checkpoint_corrupt"
+
+
+class CheckpointIncompatibleError(DcaError):
+    error_type = "checkpoint_incompatible"
+
+
+class UnsafeResumeError(DcaError):
+    error_type = "unsafe_resume"

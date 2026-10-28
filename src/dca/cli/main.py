@@ -27,7 +27,13 @@ from dca.config import (
 )
 from dca.diagnostics import default_workspace, run_doctor
 from dca.errors import EXIT_FAILURE, DcaError
-from dca.session import SessionConfig, SessionResult, TaskSessionManager
+from dca.session import (
+    SessionConfig,
+    SessionResult,
+    SessionService,
+    TaskSessionManager,
+    TurnStatus,
+)
 
 EXIT_CANCELLED = 130
 
@@ -94,6 +100,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="不询问审批；所有 ASK 一律拒绝（fail closed）",
     )
     run.add_argument("--quiet", action="store_true", help="不打印进度事件（仍打印结果）")
+    run.add_argument(
+        "--request-id",
+        default=None,
+        help="幂等请求 ID；相同 ID 的已完成 Turn 不会被重复执行",
+    )
+
+    resume = sub.add_parser("resume", help="恢复 interrupted Turn")
+    resume.add_argument("turn_id", help="Turn ID")
+    resume.add_argument("--cwd", type=Path, default=None, help="工作区根目录")
+    resume.add_argument("--model", default=None, help="覆盖 Session 中记录的模型")
+    resume.add_argument("--approval-timeout", type=float, default=DEFAULT_APPROVAL_TIMEOUT_S)
+    resume.add_argument("--timeout", type=float, default=DEFAULT_SESSION_TIMEOUT_S)
+    resume.add_argument("--non-interactive", action="store_true")
+    resume.add_argument("--quiet", action="store_true")
+
+    cancel = sub.add_parser("cancel", help="记录取消请求（跨进程 best-effort）")
+    cancel.add_argument("turn_id", help="Turn ID")
+    cancel.add_argument("--cwd", type=Path, default=None, help="工作区根目录")
+    cancel.add_argument("--reason", default="user")
+
+    session = sub.add_parser("session", help="查询持久化 Session")
+    session_sub = session.add_subparsers(dest="session_command", required=True)
+    session_list = session_sub.add_parser("list", help="列出 Session")
+    session_list.add_argument("--cwd", type=Path, default=None)
+    session_show = session_sub.add_parser("show", help="显示 Session 与 Turn")
+    session_show.add_argument("session_id", help="Session ID")
+    session_show.add_argument("--cwd", type=Path, default=None)
+    session_recover = session_sub.add_parser("recover", help="把中断的 Turn 标记为 interrupted")
+    session_recover.add_argument("session_id", help="Session ID")
+    session_recover.add_argument("--cwd", type=Path, default=None)
 
     doctor = sub.add_parser("doctor", help="自检环境与依赖")
     doctor.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
@@ -113,6 +149,17 @@ def main(
         args = parser.parse_args(argv)
         if args.command == "run":
             return _cmd_run(args, parser, model=model, approval_handler=approval_handler)
+        if args.command == "resume":
+            return _cmd_resume(args, parser, model=model, approval_handler=approval_handler)
+        if args.command == "cancel":
+            return _cmd_cancel(args)
+        if args.command == "session":
+            if args.session_command == "list":
+                return _cmd_session_list(args)
+            if args.session_command == "show":
+                return _cmd_session_show(args)
+            if args.session_command == "recover":
+                return _cmd_session_recover(args)
         if args.command == "doctor":
             return _cmd_doctor(args)
         parser.error("未知命令")
@@ -160,6 +207,11 @@ def _cmd_run(
             "警告: stdin 不是 TTY，无法进行人工审批；需要审批的操作将被拒绝。",
             file=sys.stderr,
         )
+    try:
+        lifecycle = SessionService(cwd)
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
     renderer = EventRenderer(quiet=args.quiet)
     config = SessionConfig(
         task=task,
@@ -175,6 +227,8 @@ def _cmd_run(
         interactive=interactive,
         approval_handler=handler,
         event_subscriber=renderer,
+        lifecycle=lifecycle,
+        request_id=args.request_id,
     )
     try:
         result = TaskSessionManager().run(config)
@@ -186,6 +240,167 @@ def _cmd_run(
         return EXIT_FAILURE
     _print_result(result)
     return result.exit_code
+
+
+def _cmd_resume(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    model: Any | None,
+    approval_handler: Any | None,
+) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    try:
+        service = SessionService(cwd)
+        session = service.get_session_by_turn(args.turn_id)
+        service.load_session(session.session_id)
+        turn = service.get_turn(args.turn_id)
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    if turn.status is not TurnStatus.INTERRUPTED:
+        print(f"Turn {args.turn_id} 状态为 {turn.status.value}，不是 interrupted", file=sys.stderr)
+        return EXIT_FAILURE
+    selected_model = model if model is not None else (args.model or None)
+    if selected_model is None:
+        env_model = os.environ.get("DCA_MODEL")
+        selected_model = env_model if env_model else None
+    if selected_model is None and ":" in session.model_label:
+        selected_model = session.model_label
+    if selected_model is None:
+        parser.error("恢复需要 --model 或 DCA_MODEL，或 Session 保存了 provider:model")
+
+    interactive = approval_handler is not None or (not args.non_interactive and sys.stdin.isatty())
+    handler = approval_handler
+    if handler is None and interactive:
+        handler = ConsoleApprovalHandler()
+    print(SECURITY_BANNER, file=sys.stderr)
+    try:
+        result = TaskSessionManager().run(
+            SessionConfig(
+                task=turn.task,
+                workspace_root=Path(session.workspace_root),
+                model=selected_model,
+                security_level=SecurityLevel(session.security_level),
+                max_steps=int(session.config_snapshot.get("max_steps", DEFAULT_MAX_STEPS)),
+                session_timeout_s=args.timeout,
+                approval_timeout_s=args.approval_timeout,
+                read_only=bool(session.config_snapshot.get("read_only", False)),
+                interactive=interactive,
+                approval_handler=handler,
+                event_subscriber=EventRenderer(quiet=args.quiet),
+                lifecycle=service,
+                session_id=session.session_id,
+                turn_id=turn.turn_id,
+                resume=True,
+            )
+        )
+    except KeyboardInterrupt:
+        print("已取消（Ctrl-C）。", file=sys.stderr)
+        return EXIT_CANCELLED
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    _print_result(result)
+    return result.exit_code
+
+
+def _cmd_cancel(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    try:
+        service = SessionService(cwd)
+        turn = service.get_turn(args.turn_id)
+        if turn.status.terminal:
+            print(f"Turn {args.turn_id} 已终止（{turn.status.value}），未记录取消请求")
+            return 0
+        service.request_cancel(args.turn_id, args.reason)
+        if turn.status in {TurnStatus.QUEUED, TurnStatus.INTERRUPTED}:
+            service.transition(
+                args.turn_id,
+                TurnStatus.CANCELLED,
+                error_type="cancelled",
+                error_message=args.reason,
+            )
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(
+        f"已记录取消请求: {args.turn_id} reason={args.reason}; "
+        "运行中的进程会轮询该标记，不保证立即终止或撤销已完成的副作用。"
+    )
+    return 0
+
+
+def _cmd_session_list(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    try:
+        service = SessionService(cwd)
+        sessions = service.list_sessions()
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(f"状态数据库: {service.state_path}")
+    if not sessions:
+        print("(无 Session)")
+        return 0
+    for session in sessions:
+        turns = service.list_turns(session.session_id)
+        print(
+            f"{session.session_id}  {session.created_at}  {session.status.value}  "
+            f"turns={len(turns)}  model={session.model_label}  cwd={session.workspace_root}"
+        )
+    return 0
+
+
+def _cmd_session_show(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    try:
+        service = SessionService(cwd)
+        session = service.get_session(args.session_id)
+        turns = service.list_turns(session.session_id)
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(f"Session: {session.session_id}")
+    print(f"  workspace: {session.workspace_root}")
+    print(f"  security: {session.security_level}")
+    print(f"  model: {session.model_label}")
+    print(f"  created: {session.created_at}")
+    print(f"  updated: {session.updated_at}")
+    print(f"  status: {session.status.value}")
+    for turn in turns:
+        print(
+            f"  Turn {turn.turn_id} #{turn.ordinal}: {turn.status.value} "
+            f"created={turn.created_at} updated={turn.updated_at}"
+        )
+        if turn.error_type:
+            print(f"    error: {turn.error_type}: {turn.error_message}")
+        if turn.checkpoint_id:
+            print(f"    checkpoint: {turn.checkpoint_id} ({turn.checkpoint_path})")
+        approvals = service.list_approvals(turn.turn_id)
+        for approval in approvals:
+            print(
+                f"    approval {approval.approval_id}: {approval.status.value} "
+                f"tool={approval.tool} call={approval.tool_call_id}"
+            )
+    return 0
+
+
+def _cmd_session_recover(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    try:
+        service = SessionService(cwd)
+        turns = service.recover_session(args.session_id)
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
+    if not turns:
+        print("没有需要恢复的 Turn")
+        return 0
+    for turn in turns:
+        print(f"{turn.turn_id}: {turn.status.value} ({turn.error_type or '-'})")
+    print("恢复只把 Turn 标记为 interrupted；请用 `dca resume <turn-id>` 显式恢复 Agent。")
+    return 0
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -219,8 +434,12 @@ def _print_result(result: SessionResult) -> None:
     print("")
     print("=" * 72)
     print(f"会话: {result.session_id}")
+    if result.turn_id:
+        print(f"Turn: {result.turn_id}")
     print(f"状态: {result.status.value}")
     print(f"模型: {result.model_label}")
+    if result.checkpoint_id:
+        print(f"Checkpoint: {result.checkpoint_id}")
     if result.final_message:
         print("")
         print(result.final_message)

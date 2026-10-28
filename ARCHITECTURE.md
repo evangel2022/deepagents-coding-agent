@@ -1,27 +1,30 @@
 # ARCHITECTURE · 总体架构与模块边界
 
-- 版本：v1.1（设计基线 + **已实现最小内核**，2026-10-28）
+- 版本：v1.2（设计基线 + **已实现最小内核与生命周期持久化**，2026-10-28）
 - 适用对象：实现者、评审者、后续 ADR 作者
-- 关联：`README.md`、`adr/001-engine-choice.md`（引擎选型）、`SECURITY.md`（安全策略）、
-  `specs/agent-execution-loop.md`（执行闭环）、`specs/workspace-and-tools.md`（工具契约）
+- 关联：`README.md`、`adr/001-engine-choice.md`（引擎选型）、`adr/002-session-persistence.md`、
+  `SECURITY.md`（安全策略）、`specs/agent-execution-loop.md`（执行闭环）、
+  `specs/session-turn-lifecycle.md`、`specs/recovery-and-cancellation.md`
 
 ---
 
 ## 0. 实现状态与有意偏离（2026-10-28）
 
-**已实现**：CLI、Session、Agent Adapter、Tool Layer（5 工具）、Workspace、Execution、
-Permission/Approval、Event Bus + JSONL 审计。测试 110 passed，覆盖率 85%。
+**已实现**：CLI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
+Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
+Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
+与显式恢复。测试 165 passed，覆盖率 86%。
 
 与本文设计基线的差异：
 
-| 项 | 设计 | 实际（v0.1.0） | 原因 |
+| 项 | 设计 | 实际（v0.2.0） | 原因 |
 |---|---|---|---|
-| 审批位置 | 独立 guard 图节点 + `interrupt()` | Tool Layer 执行前同步调用 ApprovalService | MVP 不使用 checkpoint/resume，避免 interrupt 重跑语义；副作用仍在审批后 |
-| 检查点 / resume | LangGraph checkpoint + `resume` | **未实现**；JSONL 仅审计 | 控制首版范围；不作为“已实现”宣传 |
+| 审批位置 | 独立 guard 图节点 + `interrupt()` | Tool Layer 执行前同步调用 ApprovalService | 本版不使用 interrupt；副作用仍在审批后 |
+| 检查点 / resume | LangGraph checkpoint + `resume` | **已实现** SQLite checkpoint + 显式 `dca resume`；`next=tools` 仅在有 pending/expired 审批证据时允许重入并重新审批 | 见 `adr/002`、`specs/recovery-and-cancellation.md` |
 | 原子写 | 临时文件 + 备份 rename | 临时文件 + `os.replace` / hardlink create | `os.replace` 在同卷原子；失败保留原文件；无备份舞步 |
 | 进程树 | Job Object | Job Object + `taskkill /T /F` 降级 | Windows 实测；仍为 best-effort |
 | CLI → services | R6 禁止 | CLI 只调用 Session/Diagnostics | 保持 R6；`doctor` 通过 Diagnostics 服务 |
-| 搜索工具 | 5 工具之一 | `search` 三合一（list/glob/grep） | 按规格实现 |
+| 搜索工具 | 工具层之一 | `search` 三合一（list/glob/grep）+ `codebase` 受控检索 | 按规格实现 |
 | `read_file` 越界 | 设计中 `ASK` | **直接 DENY** | 任务要求“拒绝未授权访问”；更严格 |
 | 审批 Diff 预览 | 审批时显示 Diff | 执行后显示完整 Diff；审批显示路径/模式/长度 | 首版简化；列为未实现 |
 | 模型流式 | `stream_events` | `invoke` + 工具/会话事件 | 进度可见，但无逐 token |
@@ -76,7 +79,7 @@ Permission/Approval、Event Bus + JSONL 审计。测试 110 passed，覆盖率 8
                                       工具调用（进程内）  │           │ 状态
                                                         ▼           ▼
                                     ┌──────────────────────┐  ┌──────────────┐
-                                    │ Tool Layer (5 工具)   │  │ Persistence  │
+                                    │ Tool Layer (6 工具)   │  │ Persistence  │
                                     └───┬───────┬──────┬───┘  └──────────────┘
                                         │       │      │
                          ┌──────────────┘       │      └──────────────┐
@@ -115,15 +118,22 @@ Permission/Approval、Event Bus + JSONL 审计。测试 110 passed，覆盖率 8
 | **依赖方向** | CLI → Session（单向）；**禁止** CLI → Workspace/Execution |
 | **失败处理** | 渲染异常降级为纯文本；事件流断开时提示“任务仍在运行，可用 `--resume <id>` 恢复”（〔计划〕）；未知异常打印 traceback 摘要 + 退出码 1 |
 
-已实现命令形态（`resume` / `cancel` / `evals` 仍未实现）：
+已实现命令形态：
 
 ```
-dca run "<task text>"            # 提交任务
-dca run --task-file task.md      # 从文件读任务
-dca doctor                       # 自检环境（Python/权限/工作区）
+dca run "<task text>"                    # 创建 Session/Turn，持久化执行
+dca run --task-file task.md              # 从文件读任务
+dca run ... --request-id ID              # 幂等请求 ID
+dca session list [--cwd DIR]             # 列出 Session
+dca session show SESSION_ID [--cwd DIR]  # 查询 Turn/Approval/checkpoint
+dca session recover SESSION_ID           # active -> interrupted，不自动运行
+dca resume TURN_ID [--cwd DIR]           # 仅 interrupted + checkpoint
+dca cancel TURN_ID [--cwd DIR]           # 记录跨进程取消请求
+dca doctor                               # 自检环境
 ```
 
-> `dca resume` / `dca cancel <session-id>` 尚未实现；不要调用不存在的命令。
+> `dca resume` 需要显式 `session recover` 产生 `interrupted`；终态 Turn 不能重新运行。
+> 跨进程 `cancel` 是轮询标记，不是即时 SIGKILL，也不撤销已完成的副作用。
 
 ### 3.2 Task/Session Manager
 
@@ -133,7 +143,7 @@ dca doctor                       # 自检环境（Python/权限/工作区）
 | **不负责** | 不实现工具、不决定权限、不渲染 UI |
 | **接口边界** | 上游：CLI；下游：`AgentAdapter`、`Persistence`、`EventSystem` |
 | **依赖方向** | Session → AgentAdapter；Session → Persistence；Session → EventSystem（发布） |
-| **失败处理** | 引擎异常 ⇒ 发 `session.failed` 事件 + 保持 checkpoint 可恢复；取消 ⇒ 发 `session.cancelled` 并等待执行器确认；持久化失败 ⇒ **不静默**，降级为“仅内存会话”并在事件中标注 `persistence_degraded=true` |
+| **失败处理** | 引擎异常 ⇒ 发 `session.failed`/`turn.failed` 事件 + 保留 checkpoint；取消 ⇒ 发 `session.cancelled`/`turn.cancelled`；状态库不可用 ⇒ **不**把持久化失败说成成功，CLI 返回失败；事件记录失败 ⇒ `audit.degraded` |
 
 **状态所有权**：Session 是**唯一**拥有“任务是否结束”判断权的模块。
 Agent Adapter 只报告“图是否到达 END”，Session 负责映射为用户可见终态。
@@ -148,10 +158,14 @@ Agent Adapter 只报告“图是否到达 END”，Session 负责映射为用户
 | **依赖方向** | Adapter → Tool Layer（仅注册与调用）；Adapter → EventSystem |
 | **失败处理** | 框架异常 ⇒ 包装为 `AgentError`（含原始栈）；工具异常 ⇒ 由工具层返回结构化错误（**不抛到框架外**）；超长上下文 ⇒ 依赖框架压缩并记录 `context.compacted` 事件 |
 
-**关键设计**（对应 `adr/001` D1.2）：
-设计目标是审批放在独立 guard 节点；**v0.1.0 实际实现为 Tool Layer 内的同步审批**
-（`PermissionService.evaluate` 在执行副作用前阻塞）。由于本版不使用 LangGraph
-`interrupt()`/checkpoint 恢复，不存在“恢复时重跑副作用”的问题。guard 节点列入未实现项。
+**关键设计**（对应 `adr/001` D1.2、`adr/002`）：
+审批仍在 Tool Layer 内同步执行（`PermissionService.evaluate`）。
+**v0.2 已实现** LangGraph `SqliteSaver` checkpoint：
+- `AgentAdapter` 接受 `checkpointer` 与 `thread_id`；
+- 新 Turn 用 `invoke(input, config)`，恢复 Turn 用 `invoke(None, config)`；
+- 图停在 `tools` 节点时，只有 pending/expired 审批能证明副作用尚未开始时才允许重入；
+  重入后仍重新走当前权限和审批；没有该证据则拒绝，避免不确定的工具副作用重放；
+- checkpoint 与事件日志分离，checkpoint 不被当作审计。
 
 ### 3.4 Workspace Service
 
@@ -222,11 +236,11 @@ class ExecutionService(Protocol):
 
 | 项 | 内容 |
 |---|---|
-| **职责** | 双轨持久化：① LangGraph checkpointer（恢复运行）② 追加式 JSONL 事件日志（审计/回放）；会话元数据 |
-| **不负责** | 不做业务判断、不做压缩、不做权限 |
-| **接口边界** | 上游：Session（checkpoint）、Recorder（事件日志） |
+| **职责** | 三轨持久化：① SQLite Session/Turn/Approval 状态（`state.db`）② LangGraph SQLite checkpoint（`checkpoints.sqlite`）③ 追加式 JSONL 事件日志（审计）；会话元数据与恢复租约 |
+| **不负责** | 不做业务判断、不做压缩、不做权限、不重启 OS 子进程 |
+| **接口边界** | 上游：Session（checkpoint/状态）、Recorder（事件日志） |
 | **依赖方向** | Session → Persistence；Recorder → Persistence（单向，彼此不感知） |
-| **失败处理** | checkpoint 写失败 ⇒ 会话可继续但标记 `resume_unavailable`；事件日志写失败 ⇒ 标记 `audit_degraded`，并在退出时明确提示 |
+| **失败处理** | checkpoint 写失败 ⇒ 记录失败/不可恢复；事件日志写失败 ⇒ `audit.degraded`；状态库不可用 ⇒ CLI 失败，不伪造成功 |
 
 **禁止**：不得把 checkpoint 当审计日志用（`adr/001` D1.4、`docs/04` 附录 A·R1）。
 两者语义不同：checkpoint 是**状态快照**，事件日志是**发生过什么**。
@@ -240,6 +254,19 @@ class ExecutionService(Protocol):
 | **接口边界** | 读取：所有模块的公共接口；产出：测试报告（**真实执行结果**） |
 | **依赖方向** | Evaluation → 所有模块（只读/驱动），不被任何模块依赖 |
 | **失败处理** | 测试环境缺依赖 ⇒ 明确 skip 并记录原因（**不得**记为 pass） |
+
+### 3.10 Codebase Understanding（Tool Layer 子模块）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | 受控目录地图、文件名/文本/正则检索、文本符号/调用点、上下文组装与预算 |
+| **不负责** | 不做权限决定、不执行命令、不声称完整 AST/调用图、不使用向量库 |
+| **接口边界** | 仅由 `codebase` 工具调用；输入 `WorkspaceService`；输出携带 path/line/source |
+| **依赖方向** | `codebase` → Workspace（只读）；不反向依赖 Session/Event/CLI |
+| **失败处理** | 单文件不可读记录 issue 后继续；超限/截断明确标记；stale 明确标记 |
+
+代码：`src/dca/tools/codebase/`。规格见 `specs/codebase-indexing.md`、
+`specs/code-search.md`、`specs/context-builder.md`。
 
 ---
 
@@ -401,8 +428,8 @@ CreateJobObject + SetInformationJobObject(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
 
 | 编号 | 问题 | 影响 | 当前决定 |
 |---|---|---|---|
-| AQ1 | 工具层用“5 个独立工具”还是“1 个 `apply_patch` + 1 个 `run`” | 影响模型选择与提示词 | **已定：5 个工具**；`apply_patch` 未实现 |
+| AQ1 | 工具层用“多个独立工具”还是“1 个 `apply_patch` + 1 个 `run`” | 影响模型选择与提示词 | **已定：6 个工具**；任务 007 增加 `codebase`（map/search/file/tests/context/symbols）；`apply_patch` 未实现 |
 | AQ2 | 是否保留 DeepAgents 内置文件工具 | 若保留，需额外审计中间件 | **不保留**；替换 FilesystemMiddleware + 工具节点校验 |
-| AQ3 | checkpoint 存储介质（SQLite vs 文件） | 影响 resume 可靠性 | **未实现** |
-| AQ4 | 是否需要“会话锁”防同一 thread_id 并发 | 多进程 CLI 场景 | v1 单进程，不需要 |
+| AQ3 | checkpoint 存储介质（SQLite vs 文件） | 影响 resume 可靠性 | **已定：LangGraph `SqliteSaver`**，每个 Session 一个 `checkpoints.sqlite` |
+| AQ4 | 是否需要“会话锁”防同一 thread_id 并发 | 多进程 CLI 场景 | **已实现 Turn 租约**；不做分布式 exactly-once |
 | AQ5 | Diff 生成方式（内存 diff vs `git diff`） | 影响“非 git 工作区”支持 | **已定：内存 `difflib`**；审计只存摘要 |

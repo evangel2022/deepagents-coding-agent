@@ -1,8 +1,8 @@
 # DEVELOPMENT · 开发环境、流程与规范
 
-- 版本：v1.1（**已实现最小执行内核**，2026-10-28 实测）
+- 版本：v1.2（**已实现内核+生命周期持久化**，2026-10-28 实测）
 - 适用：所有贡献者
-- 关联：`README.md`、`AGENTS.md`、`TESTING.md`、`ARCHITECTURE.md`
+- 关联：`README.md`、`AGENTS.md`、`TESTING.md`、`ARCHITECTURE.md`、`adr/002-session-persistence.md`
 
 ---
 
@@ -10,13 +10,16 @@
 
 仓库已从“只有设计文档”进入“可运行内核”：
 
-- 代码：`src/dca/`（CLI、Session、Agent Adapter、Tools、Workspace/Execution/Permission、Events）
-- 测试：`tests/`，110 passed，覆盖率 85%
-- 依赖：`deepagents 0.7.32`、`langgraph 1.2.18`、`langchain 1.4.7`
+- 代码：`src/dca/`（CLI、Session/Turn、Agent Adapter、Tools、Workspace/Execution/Permission、Events、Persistence）
+- 测试：`tests/`，165 passed，覆盖率 86%
+- 依赖：`deepagents 0.7.32`、`langgraph 1.2.18`、`langchain 1.4.7`、
+  `langgraph-checkpoint-sqlite 3.1.2`
 - Python：`.python-version` 固定 `3.12.13`；本机系统 Python 3.14.4 未用于本项目 venv
 - 真实模型调用：已做一次 DeepSeek `deepseek-chat` smoke（2026-10-28，手工；见 README §7.2）；
   自动化测试仍使用脚本化 fake model，其他 provider 未验证
-- 未实现：checkpoint/resume、guard 图节点、L0、OS/网络隔离、`apply_patch`、流式 token、真实模型自动化 e2e
+- 已实现：Session/Turn/Approval SQLite、JSONL 事件、LangGraph checkpoint、显式 resume、
+  跨进程取消标记、代码库地图/检索/上下文与 `codebase` 工具
+- 未实现：guard 图节点、L0、OS/网络隔离、`apply_patch`、流式 token、真实模型自动化 e2e
 
 > 本文件其余章节仍是开发规范与设计基线；与实现不一致之处以本节和 `README.md` 为准。
 
@@ -53,10 +56,11 @@
 | ruff | **0.15.22**（venv） | ✅ |
 | mypy | **2.4.0**（venv） | ✅ |
 | coverage | **7.17.0**（venv） | ✅ |
-| git | 2.52.0.windows.1 | ✅；当前目录**不是 Git 仓库** |
+| git | 2.52.0.windows.1 | ✅；当前目录是 Git 仓库 |
 | Node / pnpm | v24.15.0 / 12.9.1 | ✅（本项目暂不需要） |
 | **deepagents** | **0.7.32** | ✅ 已安装（PyPI 元数据支持 Python 3.11–3.14） |
 | **langgraph** | **1.2.18** | ✅ 已安装 |
+| **langgraph-checkpoint-sqlite** | **3.1.2** | ✅ 已安装 |
 
 > 2026-10-28 已用 `uv sync --all-groups` 安装依赖，并运行 `uv run dca doctor`。
 > 早期设计文档中“deepagents/langgraph 未安装”的记录已被本节取代。
@@ -119,20 +123,21 @@ E:\deepagents-coding-agent\
 │   ├── cli/                  # 参数解析、渲染、终端审批
 │   ├── session/              # 生命周期、状态机
 │   ├── agent/                # DeepAgents/LangGraph 适配
-│   ├── tools/                # 5 个工具
+│   ├── tools/                # 6 个模型工具 + codebase 子模块
 │   ├── services/
 │   │   ├── workspace.py      # 路径/读/写/Diff
 │   │   ├── execution.py      # 进程/超时/取消
 │   │   ├── permission.py     # 策略/审批
 │   │   └── policy.py         # .dca/policy.toml
 │   ├── events/               # 事件定义、总线、渲染、JSONL
-│   └── persistence/          # MVP 仅占位说明（JSONL 审计在 events）
+│   └── persistence/          # SQLite Session/Turn/Approval、checkpoint、租约
 ├── tests/
 │   ├── unit/
 │   ├── integration/
 │   ├── e2e/
-│   └── architecture/
-└── evals/                    # 未实现（计划）
+│   ├── architecture/
+│   └── fixtures/mini_repo/   # 代码库理解测试仓库
+└── evals/                    # 10 个代码检索评测任务 + 实际结果
 ```
 
 **分层依赖**（与 `ARCHITECTURE.md` §4 一致，实现时用 import 方向检查）：
@@ -140,7 +145,7 @@ E:\deepagents-coding-agent\
 ```
 cli → session → agent → tools → services → (OS)
                         ↘ events ↗（单向发布）
-              session → persistence
+              session → persistence（SQLite/checkpoint）
 ```
 
 ---
@@ -264,12 +269,14 @@ uv run python -m pytest tests/unit -q
 
 | 症状 | 看哪里 |
 |---|---|
-| 任务卡住 | `events.jsonl` 最后一条事件；是否 `awaiting_approval` |
+| 任务卡住 | `events.jsonl` 最后一条事件；`dca session show <id>` 的 Turn 状态 |
+| 进程崩溃后状态 | `.dca/state.db` 的 turns；先 `dca session recover <id>` |
+| 恢复失败 | checkpoint 是否存在/版本；`next` 是否停在 tools；错误类型 |
 | 模型不调工具 | `step.started` 的 `tool_calls` 是否为空；工具是否可见 |
 | 路径被拒 | `tool.denied` 的 `resolved_path` 与 `reason` |
 | 命令没输出 | `tool.exec.stdout` 是否为空；`truncated` |
-| 取消无效 | 是否有 `proc.tree_kill_degraded`；用任务管理器核对 |
-| 无法恢复 | `checkpoint` 是否存在；`persistence.degraded` 是否出现 |
+| 取消无效 | 是否有 `turn.cancelled` / `tool.exec.cancelled`；`tree_kill_degraded` |
+| 无法恢复 | checkpoint 是否存在；版本是否匹配；policy hash 是否变化 |
 
 ### 9.1 `doctor`（已实现）
 

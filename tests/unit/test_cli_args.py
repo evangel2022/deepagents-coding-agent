@@ -13,7 +13,7 @@ def test_help_exits_zero(capsys) -> None:
 
 def test_version_exits_zero(capsys) -> None:
     assert main(["--version"]) == 0
-    assert "0.1.0" in capsys.readouterr().out
+    assert "0.2.0" in capsys.readouterr().out
 
 
 def test_run_requires_task(workspace: Path, capsys) -> None:

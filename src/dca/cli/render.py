@@ -24,7 +24,7 @@ class EventRenderer:
             )
         elif event_type == "tool.started":
             print(f"[tool] {payload.get('tool')} 开始", file=sys.stderr)
-        elif event_type == "tool.finished":
+        elif event_type in {"tool.finished", "tool.completed"}:
             summary = payload.get("summary") or {}
             print(f"[tool] {payload.get('tool')} 完成 {summary}", file=sys.stderr)
         elif event_type == "tool.denied":

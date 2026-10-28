@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 
 def utc_now_iso() -> str:
@@ -25,12 +26,16 @@ class Event:
     session_id: str
     type: str
     payload: dict[str, Any] = field(default_factory=dict)
+    event_id: str = field(default_factory=lambda: f"e-{uuid4().hex}")
+    turn_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "seq": self.seq,
+            "event_id": self.event_id,
             "ts": self.ts,
             "session_id": self.session_id,
+            "turn_id": self.turn_id,
             "type": self.type,
             "payload": self.payload,
         }

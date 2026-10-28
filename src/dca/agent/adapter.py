@@ -28,10 +28,19 @@ from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphRecursionError
 
 from dca.cancel import CancelToken
-from dca.errors import AgentError, BudgetExhausted, CancelledError, InternalError
+from dca.errors import (
+    AgentError,
+    BudgetExhausted,
+    CancelledError,
+    CheckpointCorruptError,
+    CheckpointMissingError,
+    InternalError,
+    UnsafeResumeError,
+)
 
 _BUILTIN_TOOL_NAMES = frozenset({"ls", "write_file", "delete", "glob", "grep", "execute", "task"})
 _SYSTEM_PROMPT = """You are a coding agent working inside one explicit workspace.
@@ -77,6 +86,16 @@ class AgentRunResult:
     tool_calls: tuple[str, ...]
     model_label: str
     tool_errors: tuple[str, ...] = ()
+    checkpoint_id: str | None = None
+    resumed: bool = False
+
+
+@dataclass(frozen=True)
+class ResumeInfo:
+    """What a pending checkpoint would execute if resumed."""
+
+    next_nodes: tuple[str, ...]
+    pending_tool_calls: tuple[tuple[str, str], ...]
 
 
 class AgentAdapter:
@@ -87,6 +106,7 @@ class AgentAdapter:
         *,
         model_label: str | None = None,
         system_prompt: str = _SYSTEM_PROMPT,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
     ) -> None:
         if not tools:
             raise InternalError("AgentAdapter 至少需要一个工具")
@@ -95,6 +115,7 @@ class AgentAdapter:
         self._tool_names = {tool.name for tool in tools}
         self._tools_by_name = {tool.name: tool for tool in tools}
         self._model_label = model_label or _model_label(model)
+        self._checkpointer = checkpointer
         self._graph = self._build(system_prompt)
 
     @property
@@ -104,6 +125,43 @@ class AgentAdapter:
     @property
     def model_label(self) -> str:
         return self._model_label
+
+    def resume_info(self, thread_id: str) -> ResumeInfo:
+        """Inspect a checkpoint without invoking the graph or any tool.
+
+        The Session layer uses this to decide whether a pending ``tools`` node
+        may be re-entered.  A tool node is only safe to replay when every
+        pending side-effecting call has an approval record that proves it had
+        not been allowed (pending/expired), or when the pending tools are
+        read-only.
+        """
+
+        if self._checkpointer is None:
+            raise InternalError("未启用 checkpoint，无法检查恢复状态")
+        if not thread_id:
+            raise InternalError("检查恢复状态时必须提供 thread_id")
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = self._get_snapshot(config)
+        next_nodes = tuple(getattr(snapshot, "next", ()) or ())
+        values = getattr(snapshot, "values", {}) or {}
+        messages = values.get("messages", []) if isinstance(values, dict) else []
+        completed_ids = {
+            str(message.tool_call_id)
+            for message in messages
+            if isinstance(message, ToolMessage) and message.tool_call_id
+        }
+        pending: list[tuple[str, str]] = []
+        for message in messages:
+            if not isinstance(message, AIMessage):
+                continue
+            for call in message.tool_calls or []:
+                name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
+                call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", "")
+                if name in self._tool_names and str(call_id) not in completed_ids:
+                    pending.append((str(name), str(call_id)))
+        # Preserve order but remove duplicate calls observed in repeated states.
+        unique = tuple(dict.fromkeys(pending))
+        return ResumeInfo(next_nodes=next_nodes, pending_tool_calls=unique)
 
     def _build(self, system_prompt: str) -> Any:
         key = _profile_key(self._model)
@@ -120,6 +178,7 @@ class AgentAdapter:
                 tools=list(self._tools),
                 system_prompt=system_prompt,
                 middleware=[_NoBuiltinFilesystemMiddleware()],
+                checkpointer=self._checkpointer,
             )
         except Exception as exc:  # noqa: BLE001 - wrap framework construction failures
             raise AgentError(
@@ -169,15 +228,50 @@ class AgentAdapter:
         session_id: str,
         cancel_token: CancelToken,
         max_steps: int = 20,
+        thread_id: str | None = None,
+        resume: bool = False,
+        allow_tool_node: bool = False,
     ) -> AgentRunResult:
         if cancel_token.is_set():
             raise CancelledError("任务开始前已取消")
+        if self._checkpointer is not None and not thread_id:
+            raise InternalError("启用 checkpoint 时必须提供 thread_id")
+        if resume and self._checkpointer is None:
+            raise InternalError("未启用 checkpoint，不能恢复 Agent 状态")
         recursion_limit = max(10, max_steps * 3 + 5)
+        config: dict[str, Any] = {"recursion_limit": recursion_limit}
+        if self._checkpointer is not None:
+            config["configurable"] = {"thread_id": thread_id}
+        resumed = False
         try:
-            result = self._graph.invoke(
-                {"messages": [HumanMessage(content=task)]},
-                config={"recursion_limit": recursion_limit},
-            )
+            if resume:
+                snapshot = self._get_snapshot(config)
+                next_nodes = tuple(getattr(snapshot, "next", ()) or ())
+                if "tools" in next_nodes and not allow_tool_node:
+                    raise UnsafeResumeError(
+                        "checkpoint 停在工具节点，且没有安全的 pending approval 证据；拒绝自动恢复",
+                        detail={"thread_id": thread_id, "next": list(next_nodes)},
+                    )
+                if next_nodes:
+                    result = self._graph.invoke(None, config=config)
+                else:
+                    # The graph reached END but the application died before it
+                    # persisted the final turn event.  Recover the app record
+                    # from state without asking the model to run again.
+                    values = getattr(snapshot, "values", {}) or {}
+                    result = {
+                        "messages": list(
+                            values.get("messages", []) if isinstance(values, dict) else []
+                        )
+                    }
+                resumed = True
+            else:
+                result = self._graph.invoke(
+                    {"messages": [HumanMessage(content=task)]},
+                    config=config,
+                )
+        except UnsafeResumeError:
+            raise
         except GraphRecursionError as exc:
             raise BudgetExhausted(
                 f"达到最大步数限制（max_steps={max_steps}）",
@@ -214,7 +308,32 @@ class AgentAdapter:
             tool_calls=tool_calls,
             model_label=self._model_label,
             tool_errors=tool_errors,
+            checkpoint_id=self._checkpoint_id(config),
+            resumed=resumed,
         )
+
+    def _get_snapshot(self, config: dict[str, Any]) -> Any:
+        try:
+            snapshot = self._graph.get_state(config)
+        except Exception as exc:  # noqa: BLE001 - checkpoint corruption must be explicit
+            raise CheckpointCorruptError(
+                f"无法读取 Agent checkpoint: {exc}",
+                detail={"thread_id": config.get("configurable", {}).get("thread_id")},
+            ) from exc
+        if snapshot is None:
+            raise CheckpointMissingError("checkpoint 不存在")
+        return snapshot
+
+    def _checkpoint_id(self, config: dict[str, Any]) -> str | None:
+        if self._checkpointer is None:
+            return None
+        try:
+            snapshot = self._graph.get_state(config)
+            configurable = getattr(snapshot, "config", {}).get("configurable", {})
+            value = configurable.get("checkpoint_id")
+            return str(value) if value else None
+        except Exception:  # noqa: BLE001 - the run result remains valid without an ID
+            return None
 
 
 def _final_text(messages: list[BaseMessage]) -> str:

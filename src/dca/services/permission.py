@@ -14,6 +14,7 @@ import json
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -42,6 +43,7 @@ class ApprovalRequest:
     path: str | None = None
     argv: tuple[str, ...] | None = None
     cwd: str | None = None
+    approval_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,7 @@ class PermissionResult:
     approval_elapsed_ms: int = 0
 
 
-_READ_TOOLS = {"read_file", "search"}
+_READ_TOOLS = {"read_file", "search", "codebase"}
 _WRITE_TOOLS = {"edit_file"}
 _EXEC_TOOLS = {"run_command", "run_tests"}
 
@@ -209,10 +211,12 @@ class PermissionService:
             path=path,
             argv=argv,
             cwd=cwd,
+            approval_id=f"ap-{uuid.uuid4().hex[:16]}",
         )
         self._events.emit(
             "approval.requested",
             {
+                "approval_id": request.approval_id,
                 "tool": tool,
                 "tool_call_id": request.tool_call_id,
                 "args_hash": args_hash,
@@ -237,6 +241,7 @@ class PermissionService:
                 {
                     "tool": tool,
                     "tool_call_id": request.tool_call_id,
+                    "approval_id": request.approval_id,
                     "decision": "deny",
                     "source": "cancel" if cancelled else "timeout",
                     "reason": reason,
@@ -257,6 +262,7 @@ class PermissionService:
                 {
                     "tool": tool,
                     "tool_call_id": request.tool_call_id,
+                    "approval_id": request.approval_id,
                     "decision": "deny",
                     "source": "error",
                     "reason": f"approval_error: {outcome}",
@@ -288,6 +294,7 @@ class PermissionService:
                     {
                         "tool": tool,
                         "tool_call_id": request.tool_call_id,
+                        "approval_id": request.approval_id,
                         "expected_hash": args_hash,
                         "actual_hash": current_hash,
                     },
@@ -297,6 +304,7 @@ class PermissionService:
                     {
                         "tool": tool,
                         "tool_call_id": request.tool_call_id,
+                        "approval_id": request.approval_id,
                         "decision": "deny",
                         "source": "mismatch",
                         "reason": "approval_mismatch",
@@ -319,6 +327,7 @@ class PermissionService:
                 {
                     "tool": tool,
                     "tool_call_id": request.tool_call_id,
+                    "approval_id": request.approval_id,
                     "decision": "allow",
                     "source": outcome.source,
                     "reason": outcome.reason,
@@ -337,6 +346,7 @@ class PermissionService:
             {
                 "tool": tool,
                 "tool_call_id": request.tool_call_id,
+                "approval_id": request.approval_id,
                 "decision": "deny",
                 "source": outcome.source,
                 "reason": outcome.reason or "user_denied",

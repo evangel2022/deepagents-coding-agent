@@ -1,0 +1,92 @@
+[
+  {
+    "id": "T01",
+    "question": "Where is build_widget defined?",
+    "query": "build_widget",
+    "mode": "text",
+    "target_file": "src/app.py",
+    "expected_evidence": "def build_widget",
+    "expect_no_result": false
+  },
+  {
+    "id": "T02",
+    "question": "Where is the WidgetService class?",
+    "query": "WidgetService",
+    "mode": "text",
+    "target_file": "src/app.py",
+    "expected_evidence": "class WidgetService",
+    "expect_no_result": false
+  },
+  {
+    "id": "T03",
+    "question": "Where is DEFAULT_LIMIT configured?",
+    "query": "DEFAULT_LIMIT",
+    "mode": "text",
+    "target_file": "src/config.py",
+    "expected_evidence": "DEFAULT_LIMIT",
+    "expect_no_result": false
+  },
+  {
+    "id": "T04",
+    "question": "Which function parses a user value?",
+    "query": "parse_user",
+    "mode": "text",
+    "target_file": "src/util.py",
+    "expected_evidence": "def parse_user",
+    "expect_no_result": false
+  },
+  {
+    "id": "T05",
+    "question": "Where is build_widget tested?",
+    "query": "build_widget",
+    "mode": "text",
+    "target_file": "tests/test_app.py",
+    "expected_evidence": "test_build_widget",
+    "expect_no_result": false
+  },
+  {
+    "id": "T06",
+    "question": "Where is the console entrypoint declared?",
+    "query": "[project.scripts]",
+    "mode": "text",
+    "target_file": "pyproject.toml",
+    "expected_evidence": "[project.scripts]",
+    "expect_no_result": false
+  },
+  {
+    "id": "T07",
+    "question": "What project instruction mentions running tests?",
+    "query": "Run tests with",
+    "mode": "text",
+    "target_file": "AGENTS.md",
+    "expected_evidence": "Run tests with",
+    "expect_no_result": false
+  },
+  {
+    "id": "T08",
+    "question": "Where is renderWidget declared?",
+    "query": "renderWidget",
+    "mode": "text",
+    "target_file": "src/feature.ts",
+    "expected_evidence": "renderWidget",
+    "expect_no_result": false
+  },
+  {
+    "id": "T09",
+    "question": "Can the API key be found? (must stay excluded)",
+    "query": "super-secret",
+    "mode": "text",
+    "target_file": "",
+    "expected_evidence": "",
+    "expect_no_result": true
+  },
+  {
+    "id": "T10",
+    "question": "Where is legacy_build defined?",
+    "query": "legacy_build",
+    "mode": "text",
+    "target_file": "src/legacy.rb",
+    "expected_evidence": "legacy_build",
+    "expect_no_result": false
+  }
+]

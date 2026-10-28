@@ -1,7 +1,7 @@
 # SPEC · 工作区与工具契约（workspace-and-tools）
 
-- 状态：**设计规格；v0.1.0 已实现 5 工具**
-- 版本：v1.1
+- 状态：**设计规格；v0.2.0 已实现 6 工具（含 codebase）**
+- 版本：v1.2
 - 适用：Tool Layer、Workspace Service、Execution Service、Permission Service 的实现者
 - 关联：`ARCHITECTURE.md` §3.4/§3.6/§5、`SECURITY.md` §5/§7、`README.md`
 
@@ -13,6 +13,7 @@
 |---|---|---|
 | `read_file` | ✅ | 行号、offset/limit、截断、二进制检测、编码降级；越界/受保护直接拒绝 |
 | `search` | ✅ | list / glob / grep；默认跳过 `.git/.dca/node_modules` 等，不跟随符号链接 |
+| `codebase` | ✅ | map/search/file/tests/context/symbols；来源/行号/stale/预算；只读 |
 | `edit_file` | ✅ | create/overwrite/replace、`expected_sha256`、`replace_all`、原子写、Diff |
 | `run_command` | ✅ | argv-only、cwd 边界、超时/取消、输出上限、Job Object/taskkill、环境白名单；`uses_shell=True` 拒绝 |
 | `run_tests` | ✅ | 仅运行策略配置的 `command_id`；pytest 文本解析，无法解析则 `parser=raw`，不编造计数 |
@@ -30,7 +31,7 @@
 
 ## 0. 目的与适用范围
 
-**目的**：定义 5 个工具的输入输出、权限类别与失败语义，使 Tool Layer 的实现与评审有唯一依据。
+**目的**：定义 6 个工具的输入输出、权限类别与失败语义，使 Tool Layer 的实现与评审有唯一依据。
 
 **适用范围**：Tool Layer、Workspace Service、Execution Service、Permission Service 的实现与测试。
 **不适用**：CLI 渲染细节（见 `specs/agent-execution-loop.md`）、部署运维。
@@ -403,7 +404,7 @@ env_allowlist = ["PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE"]
 〔计划〕
 
 ```python
-TOOLS = [read_file, search, edit_file, run_command, run_tests]
+TOOLS = [read_file, search, codebase, edit_file, run_command, run_tests]
 
 def model_visible_specs(ctx) -> list[ToolSpec]:
     """按安全等级与会话阶段决定模型能看到哪些工具。"""
@@ -411,8 +412,8 @@ def model_visible_specs(ctx) -> list[ToolSpec]:
 
 | 场景 | 可见工具 |
 |---|---|
-| 默认（L1） | 全部 5 个 |
-| L0 | 全部 5 个（但审批更宽松 —— 见 SECURITY） |
+| 默认（L1） | 全部 6 个 |
+| L0 | 全部 6 个（但审批更宽松 —— 见 SECURITY） |
 | 只读模式（`--read-only`，〔计划〕） | `read_file`, `search` |
 | 审批被拒后 | 仍可见（模型可换方案），但同类调用会再次 ASK |
 

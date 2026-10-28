@@ -1,8 +1,10 @@
 # SECURITY · 安全模型与权限策略
 
-- 版本：v1.1（**已实现 L1 内核**，2026-10-28）
+- 版本：v1.2（**已实现 L1 内核 + 生命周期持久化**，2026-10-28）
 - 适用对象：实现者、安全评审者、运维/发布负责人
-- 关联：`README.md`、`ARCHITECTURE.md`、`specs/workspace-and-tools.md`、`specs/agent-execution-loop.md`
+- 关联：`README.md`、`ARCHITECTURE.md`、`specs/workspace-and-tools.md`、
+  `specs/agent-execution-loop.md`、`specs/session-turn-lifecycle.md`、
+  `specs/recovery-and-cancellation.md`、`adr/002-session-persistence.md`
 - 研究依据：`E:\codex-research`，Codex commit `e344f4b6fc2ae01acc9ec0e3e0d797ffe0c00b85`
 
 ---
@@ -10,7 +12,8 @@
 ## 0. 实现状态与实测边界（2026-10-28）
 
 **已实现**：L1 `strict-approval`。文件工具路径边界、受保护路径、命令审批/白名单、
-环境变量白名单、超时/取消、JSONL 审计、密钥打码。
+环境变量白名单、超时/取消、JSONL 审计、密钥打码、Session/Turn/Approval SQLite、
+LangGraph SQLite checkpoint、显式恢复、跨进程取消标记、受控 codebase 索引/搜索/上下文。
 
 **已实测**：
 
@@ -20,9 +23,42 @@
 - **已批准子进程可以写工作区外文件**（`test_shell_is_not_an_os_sandbox`），证明没有 OS 沙箱；
 - 超时/取消后子进程停止（Job Object 生效）；
 - 审批超时/取消/拒绝/参数篡改均不执行；
-- 审计日志不保存完整 Diff，只保存 `diff_chars` 摘要。
+- 审计日志不保存完整 Diff，只保存 `diff_chars` 摘要；
+- Session 恢复验证工作区真实路径与 policy hash；变化时 fail closed；
+- pending approval 在恢复时标记 expired，不会自动批准；
+- checkpoint 缺失/损坏/版本不兼容有明确错误；图停在 tools 节点时，仅当 pending/expired
+  审批证明副作用尚未开始时才允许重入，并重新审批；否则拒绝恢复。
 
-**未实现**：L0、OS 文件/网络隔离、guard 图节点、checkpoint/resume、审批时 Diff 预览。
+**未实现**：L0、OS 文件/网络隔离、guard 图节点、审批时 Diff 预览、
+OS 进程存活探测、exactly-once。
+
+### 0.1 持久化文件的安全属性
+
+| 文件 | 内容 | 保护 |
+|---|---|---|
+| `.dca/state.db` | 任务文本、Turn 状态、审批摘要 | 继承工作区 ACL；未额外加密/收紧 |
+| `.dca/sessions/<id>/events.jsonl` | 事件、命令文本、工具摘要 | 同上；Diff 全文不入审计 |
+| `.dca/sessions/<id>/checkpoints.sqlite` | LangGraph 图状态/消息 | 同上；可能包含对话内容 |
+
+- 三者都可能含敏感信息；不应放在共享目录。
+- checkpoint 使用 LangGraph 默认 serde；**本地 DB 被篡改有反序列化风险**，
+  应限制 `.dca` 写入权限。
+- 不把 API key/环境变量全量写入 checkpoint 或事件；但用户任务文本可能含秘密，
+  当前未对 state.db/checkpoint 做内容级打码。
+
+### 0.2 Codebase Understanding 的安全边界
+
+- `codebase` 是只读工具；路径先经 `WorkspaceService.resolve` + Permission。
+- 索引只扫描授权工作区；不跟随 symlink/junction/reparse point。
+- 默认排除 `.git`、虚拟环境、缓存、构建输出；按文件名排除 `.env`/密钥/凭据文件。
+- 单文件 ≤512 KiB、总扫描 ≤50 MiB、文件数 ≤5000；超限标记 `truncated`。
+- 敏感文件只按**名称**排除，不是内容扫描；未匹配名称的秘密仍可能被索引。
+- 代码/注释/文档/`AGENTS.md` 一律标记 `untrusted_content=true`；
+  常见提示注入短语标记 `suspicious_instruction=true`，但**不保证模型不服从**。
+- 搜索结果不默认返回完整文件；片段有大小上限。
+- 正则由 Python `re` 执行，**没有超时隔离**；通过 query/字节/结果上限降低风险，
+  不声称对灾难性回溯完全安全。
+- `map`/`search`/`context` 的路径和摘要按工作区数据保护；索引当前只驻留内存。
 
 ---
 
@@ -218,14 +254,15 @@
 
 ### 6.1 位置（对应 `adr/001` D1.2）
 
-〔决策〕设计位置是 **guard 图节点**。**v0.1.0 实际实现**为 Tool Layer 在调用
+〔决策〕设计位置是 **guard 图节点**。**v0.2.0 实际实现**为 Tool Layer 在调用
 Workspace/Execution **之前**同步调用 `PermissionService.evaluate`：
 
 ```
 ... → model → (有工具调用?) → Tool Layer → Permission(allow/deny/ask) → 副作用 → model
 ```
 
-- 本版不使用 LangGraph `interrupt()`/checkpoint 恢复，因此不存在“恢复时重跑副作用”；
+- 本版使用 LangGraph `SqliteSaver` checkpoint，但**不使用 `interrupt()`**；
+  审批是同步的，恢复时重新检查当前权限/审批，不复用历史批准；
 - 审批通过后仍会重新计算 `args_hash`，不一致则拒绝；
 - guard 图节点列入未实现项，不冒充已实现。
 
@@ -239,7 +276,12 @@ Workspace/Execution **之前**同步调用 `PermissionService.evaluate`：
 | `tool_name` | 防止换工具 |
 | `args_hash` | 参数指纹（规范化后的 SHA-256） |
 | `session_id` / `turn_id` | 防跨会话重放 |
+| `approval_id` | 持久化审批记录的唯一 ID |
 | `expires_at` | 防长期有效 |
+
+审批请求/结果写入 `.dca/state.db`：pending → allowed/denied/cancelled/expired/error。
+恢复时 pending 一律过期；新的工具调用重新检查当前 policy 并重新请求审批，
+**不得仅凭 checkpoint 或历史 approval 自动批准**。
 
 执行前**重新计算** `args_hash` 并比对；不一致 ⇒ `DENY` + `approval.mismatch` 事件。
 
@@ -262,7 +304,9 @@ Workspace/Execution **之前**同步调用 `PermissionService.evaluate`：
 - 将要修改的文件清单 + Diff 预览；
 - 风险提示（例如“此命令可写工作区外文件”“当前无 OS 隔离”）。
 
-**不足即缺陷**：只显示“是否允许执行命令？”而不显示命令内容的实现，视为安全缺陷。
+**当前缺口**：v0.2 的审批显示路径/模式/长度与命令 argv，**未显示完整 Diff 预览**；
+这是已知安全/可用性缺口，不声称已满足本节。审计仍保留执行后的 Diff（CLI/内存），
+但审计 JSONL 只存 Diff 摘要。
 
 ---
 
@@ -332,8 +376,8 @@ NUMBER_OF_PROCESSORS, PATHEXT, COMSPEC, LANG/LC_*（可选）
 | 命令全文**要**记录 | 审计需要；但命令里若含疑似密钥，打码 |
 | 文件内容不整体入日志 | 只记录路径、hash、字节数；完整 Diff 只在 CLI/内存事件，审计存 `diff_chars` 摘要 |
 | 日志位置 | 工作区内 `.dca/sessions/<id>/events.jsonl`（已实现） |
-| 日志权限 | 继承工作区 ACL；**未额外收紧为仅当前用户可读**（限制项） |
-| 日志权限 | 仅当前用户可读（实现时校验） |
+| 状态/checkpoint 位置 | `.dca/state.db`、`.dca/sessions/<id>/checkpoints.sqlite` |
+| 日志/权限 | 继承工作区 ACL；**未额外收紧为仅当前用户可读**（限制项） |
 
 ---
 
@@ -341,12 +385,14 @@ NUMBER_OF_PROCESSORS, PATHEXT, COMSPEC, LANG/LC_*（可选）
 
 | 必须记录 | 字段 |
 |---|---|
+| 事件信封 | `event_id`、`session_id`、`turn_id`、seq、UTC 时间、类型 |
 | 会话开始/结束 | `session_id`、安全等级、工作区根、模型标识 |
 | 每次工具调用 | 工具名、args_hash、完整参数（打码后）、结果状态 |
-| 每次审批 | `tool_call_id`、决定、来源（用户/缓存/策略）、耗时 |
+| 每次审批 | `approval_id`、`tool_call_id`、决定、来源（用户/缓存/策略）、耗时 |
 | 每次命令执行 | argv、cwd、env 名称列表（**不含值**）、退出码、耗时、是否截断 |
 | 每次路径拒绝 | 原始输入、解析结果、拒绝原因、匹配到的规则 |
-| 降级 | `persistence_degraded` / `audit_degraded` / `proc.tree_kill_degraded` |
+| 恢复/取消 | Turn 状态、checkpoint 引用、取消原因、恢复次数 |
+| 降级 | `audit.degraded` / `proc.tree_kill_degraded` / `persistence_error` |
 
 **不可审计的会话必须在 UI 上标注**（不允许假装有审计）。
 
@@ -404,6 +450,8 @@ NUMBER_OF_PROCESSORS, PATHEXT, COMSPEC, LANG/LC_*（可选）
 | S4 | 环境白名单是否够用 | **部分验证**：Python/pytest 可运行；git/node 未测 |
 | S5 | 事件打码是否会漏 | **已验证**：假密钥不出现；仅为启发式 |
 | S6 | 审批超时是否真能中断 | **已验证**：0.2s 超时拒绝，命令未执行 |
+| S7 | checkpoint 是否可恢复且不重跑已完成工具 | **已验证**：节点恢复/工具计数测试；审批等待中杀进程可重入并重新审批；无 pending/expired 证据时拒绝 |
+| S8 | 崩溃期间 OS 子进程是否仍存活 | **未验证**：没有 OS 进程存活探测；只记录/终止受管理进程 |
 
 ---
 

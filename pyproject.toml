@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dca"
-version = "0.1.0"
+version = "0.2.0"
 description = "DeepAgents coding CLI minimal execution kernel (approval-only, no OS sandbox)"
 readme = "README.md"
 requires-python = ">=3.11,<4"
@@ -14,6 +14,7 @@ dependencies = [
   "deepagents>=0.7.32,<0.8",
   "langchain>=1.4.7,<2",
   "langchain-core>=1.7.0,<2",
+  "langgraph-checkpoint-sqlite>=3.1.2,<4",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +38,7 @@ packages = ["src/dca"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+norecursedirs = ["tests/fixtures", "tests/.tmp_parent", "tests/pytest-of-*"]
 addopts = "-ra -p no:cacheprovider"
 markers = [
   "windows_only: test requires Windows",
@@ -55,6 +57,8 @@ ignore = ["B008"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ARG001", "ARG002"]
+"tests/fixtures/**" = ["T20"]
+"evals/**" = ["T20"]
 "scripts/**" = ["T20"]
 "src/dca/cli/**" = ["T20"]
 

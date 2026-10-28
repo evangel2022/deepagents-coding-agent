@@ -1,0 +1,6 @@
+[project]
+name = "mini-repo"
+version = "0.1.0"
+
+[project.scripts]
+mini = "src.app:main"

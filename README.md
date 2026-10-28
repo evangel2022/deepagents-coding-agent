@@ -1,6 +1,6 @@
 # DCA · DeepAgents Coding CLI（最小执行内核）
 
-- 版本：0.1.0
+- 版本：0.2.0
 - 状态：**可运行的最小内核**（Windows CLI，单 Agent，串行工具）
 - 引擎：DeepAgents `0.7.32` + LangGraph `1.2.18`
 - 安全等级：**L1 strict-approval**（审批 + 路径策略 + 审计）
@@ -19,7 +19,10 @@
 - 在人工审批或策略白名单下执行 argv 命令、运行测试；
 - 显示 Agent 进度、文件变更 Diff、测试结果；
 - 返回明确的退出码；
-- 把事件写入 `.dca/sessions/<id>/events.jsonl`。
+- 把事件写入 `.dca/sessions/<id>/events.jsonl`；
+- 把 Session/Turn/Approval 写入 `.dca/state.db`，把 LangGraph checkpoint 写入
+  `.dca/sessions/<id>/checkpoints.sqlite`；
+- 支持显式恢复 `interrupted` Turn、跨进程取消标记与状态查询。
 
 首版是**单 Agent、串行工具执行**，没有多 Agent、云端执行或桌面 UI。
 
@@ -116,15 +119,27 @@ dca run [task ...] [--task-file PATH] [--cwd DIR] [--model MODEL]
         [--security-level L1] [--max-steps N] [--timeout SECONDS]
         [--approval-timeout SECONDS] [--command-timeout SECONDS]
         [--test-timeout SECONDS] [--read-only] [--non-interactive] [--quiet]
+        [--request-id ID]
+
+dca session list [--cwd DIR]
+dca session show SESSION_ID [--cwd DIR]
+dca session recover SESSION_ID [--cwd DIR]
+dca resume TURN_ID [--cwd DIR] [--model MODEL]
+dca cancel TURN_ID [--cwd DIR] [--reason REASON]
 
 dca doctor [--cwd DIR] [--model MODEL]
 ```
 
-| 参数 | 说明 |
+| 参数/命令 | 说明 |
 |---|---|
 | `task` / `--task-file` | 二选一；任务文本必须非空 |
 | `--cwd` | 工作区根目录；必须是已存在的目录 |
 | `--model` / `DCA_MODEL` | 必填的模型标识 |
+| `--request-id` | 幂等请求 ID；同 ID 已完成 Turn 不会被重复执行 |
+| `dca session list/show` | 查询持久化 Session/Turn/Approval/checkpoint |
+| `dca session recover` | 把 active Turn 标为 `interrupted`，不自动运行 |
+| `dca resume` | 仅恢复 `interrupted` + 有效 checkpoint |
+| `dca cancel` | 写取消标记；运行中进程轮询，不保证立即终止 |
 | `--security-level` | v1 只实现 `L1`；传 `L0` 是用法错误 |
 | `--max-steps` | 图递归上限的步数预算（默认 20） |
 | `--timeout` | 会话看门狗（默认 1800s）；**不能中断已发出的模型请求** |
@@ -158,6 +173,28 @@ dca doctor [--cwd DIR] [--model MODEL]
 - 审计 JSONL 位于 `<workspace>\.dca\sessions\<session-id>\events.jsonl`；
 - **审计只保存 Diff 摘要（`diff_chars`），完整 Diff 只在 CLI 输出/内存事件中**，避免把整个文件内容写进日志。
 
+### 5.3 持久化、恢复与取消
+
+```text
+<workspace>/.dca/state.db                                  # Session/Turn/Approval + 恢复租约
+<workspace>/.dca/sessions/<session-id>/events.jsonl        # 事件审计
+<workspace>/.dca/sessions/<session-id>/checkpoints.sqlite  # LangGraph checkpoint
+```
+
+- 每次 `dca run` 创建 Session/Turn；输出 Session ID、Turn ID、checkpoint ID；
+- `dca session recover <session>` 将崩溃遗留的 active Turn 标为 `interrupted`，
+  并把 pending approval 标为 `expired`，**不自动运行**；
+- `dca resume <turn>` 只接受 `interrupted`；恢复前验证工作区与 policy hash；
+- checkpoint 与事件/审批分离；图停在 `tools` 节点时，只有 pending/expired 审批可证明
+  副作用尚未开始才允许重入，并重新走审批；否则拒绝恢复；
+- `dca cancel <turn>` 只写取消标记；当前进程的 watcher 轮询后取消审批/命令；
+  不中断已发出的模型 HTTP 请求，也不撤销已完成的写入；
+- 终态 `completed`/`failed`/`cancelled` 不能再次运行；新任务必须创建新 Turn。
+
+详见 [adr/002-session-persistence.md](adr/002-session-persistence.md)、
+[specs/session-turn-lifecycle.md](specs/session-turn-lifecycle.md)、
+[specs/recovery-and-cancellation.md](specs/recovery-and-cancellation.md)。
+
 ---
 
 ## 6. 命令策略与测试命令
@@ -181,7 +218,8 @@ timeout_s = 600
 - `run_command` 只接受显式 `argv` 数组，`uses_shell=True` 被拒绝；
 - 未命中 `allow_commands` 的命令一律 `ASK`；非交互则拒绝；
 - `run_tests` 只能使用策略里已配置的 `command_id`，模型不能自由拼测试命令；
-- 模型可见工具固定为：`read_file`、`search`、`edit_file`、`run_command`、`run_tests`。
+- 模型可见工具固定为：`read_file`、`search`、`codebase`、`edit_file`、`run_command`、`run_tests`；
+  `codebase` 提供 map/search/file/tests/context/symbols，所有结果带来源并标记不可信内容。
 
 > **测试命令解析**：`argv[0]` 必须能被 `ExecutionService` 的白名单环境解析。
 > 如果未把 `.venv\Scripts` 放进 `PATH`，`python` 可能指向系统解释器而不是项目 venv；
@@ -199,16 +237,21 @@ timeout_s = 600
 
 ## 7. 测试与真实验证
 
+第一轮三项闭环的验收证据见 [ACCEPTANCE.md](ACCEPTANCE.md)（执行闭环、权限闭环、可追溯性）。
+任务 006 的 Session/Turn、恢复与取消验收见
+[ACCEPTANCE_TASK006.md](ACCEPTANCE_TASK006.md)；任务 007 的 A/B/C 代码库能力见
+[ACCEPTANCE_TASK007.md](ACCEPTANCE_TASK007.md)。
+
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 110 passed, exit 0
+# 165 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
-# TOTAL 85%；permission 96%，workspace 87%，execution 82%
+# TOTAL 86%；permission 96%，workspace 87%，execution 82%
 
 uv run ruff format --check src tests
 # exit 0
@@ -217,7 +260,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 27 source files
+# Success: no issues found in 39 source files
 ```
 
 覆盖的验收场景：
@@ -234,6 +277,9 @@ uv run mypy src
 | 命令超时/取消/失败退出码 | `tests/unit/test_execution.py` |
 | 环境变量白名单 | `tests/unit/test_execution.py` |
 | 测试摘要（pytest） | `tests/integration/test_session.py` |
+| 代码库地图/检索/上下文 | `tests/unit/test_codebase_*.py`、`tests/unit/test_context_builder.py` |
+| A/B/C 能力回归 | `tests/unit/test_codebase_developer_tasks.py` |
+| 代码库检索评测（10 任务） | `evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json` |
 | 审计打码/完整 Diff 不入日志 | `tests/unit/test_events.py`、`test_session.py` |
 | Shell 越权边界（证明无 OS 隔离） | `tests/unit/test_execution.py::test_shell_is_not_an_os_sandbox` |
 | 架构 import 方向 | `tests/architecture/test_imports.py` |
@@ -269,19 +315,20 @@ src/dca/
 ├── cli/                     # 参数、渲染、终端审批
 ├── session/                 # 生命周期、状态、终态事件
 ├── agent/                   # DeepAgents 适配、工具节点校验
-├── tools/                   # 5 个工具（唯一调用 Workspace/Execution 的层）
+├── tools/                   # 6 个工具 + codebase 索引/搜索/上下文
 ├── services/
 │   ├── workspace.py         # 路径边界、读、原子写、搜索、Diff
 │   ├── execution.py         # argv 进程、超时、取消、Job Object/taskkill
 │   ├── permission.py        # allow/deny/ask/error、审批、args_hash、缓存
 │   └── policy.py            # .dca/policy.toml
 ├── events/                  # 事件总线、JSONL、打码
-└── persistence/             # 说明：MVP 仅 JSONL 审计，无 checkpoint
+├── persistence/             # SQLite Session/Turn/Approval、checkpoint、恢复租约
+└── (tests/ 覆盖 unit/integration/e2e/architecture)
 ```
 
-依赖方向遵循 `ARCHITECTURE.md` R1–R6：CLI 只调用 Session；Agent Adapter 不直接读写文件/起进程；Workspace/Execution 不做 allow/deny；EventSystem 不反向调用业务模块。
+依赖方向遵循 `ARCHITECTURE.md` R1–R6：CLI 只调用 Session；Agent Adapter 不直接读写文件/起进程；Workspace/Execution 不做 allow/deny；EventSystem 不反向调用业务模块。Persistence 不反向调用业务模块。
 
-**有意偏离**：审批没有实现成 LangGraph guard 节点，而是在 Tool Layer 执行前同步询问 ApprovalService。副作用发生在审批之后，且没有使用 `interrupt()`/checkpoint 恢复，因此不会出现“恢复时重跑副作用”。该偏离在 `ARCHITECTURE.md`/`SECURITY.md` 中有记录。
+**有意偏离**：审批没有实现成 LangGraph guard 节点，而是在 Tool Layer 执行前同步询问 ApprovalService。副作用发生在审批之后；恢复时使用同一原则重新检查权限和审批，不依赖历史 checkpoint 自动批准。
 
 ---
 
@@ -295,18 +342,25 @@ src/dca/
 - 原子写、`expected_sha256` 乐观锁、CRLF 保留、Diff；
 - 文件读取（行号、截断、二进制检测、编码降级）；
 - search：list / glob / grep；
+- 代码库地图、文本/正则检索、文本符号/调用点、上下文组装与预算；
+- `codebase` 工具：map/search/file/tests/context/symbols，带路径/行号/来源/stale；
 - 命令执行：argv-only、cwd 边界、超时、取消、输出截断、环境白名单、Job Object/taskkill；
 - 审批：允许/拒绝/超时/取消/通道异常/参数篡改；
+- Session/Turn/Approval SQLite 持久化、幂等 request ID、Turn 租约；
+- LangGraph SQLite checkpoint、显式 `resume`、审批等待中进程被杀后的安全重入与重新审批；
+- `dca session list/show/recover`、`dca resume`、`dca cancel`；
+- 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 110 个测试、覆盖率 85%。
+- 165 个测试、覆盖率 86%。
 
 ### 未实现（明确边界）
 
 | 项 | 现状/原因 |
 |---|---|
-| checkpoint / resume | 未实现；`dca resume` 不存在 |
-| 外部 `dca cancel <id>` | 未实现；Ctrl-C 取消当前进程 |
 | LangGraph guard 节点 / `interrupt()` | 未使用；同步审批已在 Tool Layer 收口 |
+| 终态 Turn 重跑 | 不支持；必须创建新 Turn |
+| 跨进程即时 SIGKILL | `dca cancel` 只写标记，进程内 watcher 轮询 |
+| OS 级进程存活探测 | 未实现；`runner_pid` 不是安全证明 |
 | L0 安全等级 | 未实现；只接受 L1 |
 | OS 文件/网络隔离 | 未实现，且文档/UI 明确声明 |
 | `apply_patch` / 删除工具 | 未实现；只有 `edit_file` |
@@ -317,6 +371,7 @@ src/dca/
 | 非 pytest 测试解析 | 未实现；只用 pytest 文本解析，失败则 `parser=raw` |
 | `search` 跟随符号链接 | 默认不跟随 |
 | JSON 输出 / 机器可读事件流 | 未实现 |
+| exactly-once 执行 | 未实现；SQLite/租约只能防重复恢复，不能证明外部副作用次数 |
 
 ---
 
@@ -331,7 +386,10 @@ src/dca/
 7. **审计日志权限**：日志文件继承工作区 ACL，未额外收紧为“仅当前用户可读”；敏感工作区应自行限制目录权限。
 8. **真实模型覆盖有限**：只做了一次 DeepSeek smoke（`deepseek-chat`，OpenAI-compatible base URL）；Anthropic/OpenAI 等未验证，模型名/API key 配置属用户环境。
 9. **自定义 `BaseChatModel`**：必须暴露 `_get_ls_params().ls_provider` 与 `model_name`，否则 Adapter 无法保证内置工具被排除，会拒绝启动。
-10. **README/文档与代码同步**：本 README 描述的是当前 0.1.0 内核；未实现项不会伪装成已实现。
+10. **持久化文件包含敏感内容**：`state.db` 有任务文本/审批摘要，checkpoint 可能包含模型消息；它们位于 `.dca`，应按敏感数据保护目录权限。
+11. **checkpoint 版本严格**：升级 `langgraph-checkpoint` / `langgraph-checkpoint-sqlite` 后旧 Turn 可能拒绝恢复；需要迁移或新建 Session。
+12. **崩溃窗口**：进程在工具完成后、事件/终态落盘前被杀时，只能恢复诊断信息；不会自动重放不确定的外部副作用。
+13. **README/文档与代码同步**：本 README 描述的是当前 0.2.0 内核；未实现项不会伪装成已实现。
 
 ---
 
@@ -342,7 +400,11 @@ src/dca/
 - 模块边界与 R1–R6：`ARCHITECTURE.md`
 - 安全等级、审批、路径/命令边界：`SECURITY.md`
 - 执行闭环与工具契约：`specs/agent-execution-loop.md`、`specs/workspace-and-tools.md`
+- 代码库地图/检索/上下文：`docs/CODEBASE-UNDERSTANDING.md`、
+  `specs/codebase-indexing.md`、`specs/code-search.md`、`specs/context-builder.md`
+- 评测：`evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json`
 
-本仓库当前**不是 Git 仓库**（`git status` 返回 “not a git repository”），因此没有可报告的 Git 变更集；所有生成文件均在 `E:\deepagents-coding-agent` 下。
+本仓库当前是 Git 仓库；工作区的未提交改动需按 PR 流程评审。所有生成文件均在
+`E:\deepagents-coding-agent` 下。
 
 未经进一步指示，不扩展为多 Agent 平台。

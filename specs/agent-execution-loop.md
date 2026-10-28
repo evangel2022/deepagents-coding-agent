@@ -1,24 +1,30 @@
 # SPEC · Agent 执行闭环（agent-execution-loop）
 
-- 状态：**设计规格；v0.1.0 已实现子集**
-- 版本：v1.1
+- 状态：**设计规格；v0.2 已实现生命周期持久化/恢复**
+- 版本：v1.2
 - 适用：Agent Adapter、Session、CLI、Event System 的实现者
-- 关联：`ARCHITECTURE.md` §6、`SECURITY.md` §6、`specs/workspace-and-tools.md`、`README.md`
+- 关联：`ARCHITECTURE.md` §6、`SECURITY.md` §6、`specs/workspace-and-tools.md`、
+  `specs/session-turn-lifecycle.md`、`specs/recovery-and-cancellation.md`、`README.md`
 
 ---
 
 ## 0. 实现状态（2026-10-28）
 
-已实现：单 Session、单 Turn、串行工具、同步审批、事件、超时/取消、单终态事件。
-**未实现**：guard 图节点、LangGraph `interrupt()`、checkpoint/resume、流式 token、
-外部 `dca cancel`、L0、`BUDGET_EXHAUSTED` 的逐步预算（当前用图递归上限/会话看门狗）。
+已实现：单 Session、单 Turn、串行工具、同步审批、事件、超时/取消、单终态事件；
+SQLite Session/Turn/Approval、JSONL 事件 ID/turn_id、LangGraph SQLite checkpoint、
+显式 `dca resume`、跨进程取消标记、`dca session list/show/recover`。
+
+**未实现**：guard 图节点、LangGraph `interrupt()`、流式 token、L0、
+`BUDGET_EXHAUSTED` 的逐步预算（当前用图递归上限/会话看门狗）、自动 exactly-once。
 
 与设计的差异：
 
 - 审批发生在 Tool Layer 执行前（同步），不是 guard 节点；副作用仍在审批后；
 - 模型调用使用 `invoke`，不是 `stream_events` 逐 token；
 - 退出码：成功 0、用法 2、失败/预算 4、取消 130；工具拒绝通常不终止会话；
-- 无 checkpoint，因此 AC-11（恢复）不适用/未实现。
+- checkpoint 与事件/审批分离；`next=('tools',)` 仅有 pending/expired 审批证据时
+  允许重入，并重新审批；否则拒绝恢复；
+- 恢复必须显式 `dca session recover` + `dca resume`，不自动重跑。
 
 验收状态：
 
@@ -29,12 +35,12 @@
 | AC-3 越界拒绝 | ✅ | `tests/unit/test_workspace.py` |
 | AC-4 命令审批 | ✅ | `tests/integration/test_session.py` |
 | AC-5 命令失败汇报 | 部分 | 非零退出作为结果返回；模型总结由 fake model 构造 |
-| AC-6 审批中取消 | 部分 | Permission 单测；CLI 交互未自动化 |
-| AC-7 执行中取消 | ✅ | `tests/unit/test_execution.py` 心跳停止 |
+| AC-6 审批中取消 | 部分 | Permission/远程取消测试；真实 TTY UI 未自动化 |
+| AC-7 执行中取消 | ✅ | `tests/unit/test_execution.py`、`test_remote_cancel...` |
 | AC-8 终态唯一 | ✅ | `test_model_failure_produces_single_failed_terminal` |
-| AC-9 事件完整 | 部分 | tool.started/终态、session 终态；未做全量配对断言 |
+| AC-9 事件完整 | 部分 | 事件有 ID/turn_id/seq；工具/审批配对在 acceptance 检查 |
 | AC-10 无密钥泄漏 | ✅ | `test_audit_does_not_leak_secret` |
-| AC-11 恢复 | ❌ | 未实现 checkpoint/resume |
+| AC-11 恢复 | ✅ | `test_manager_resumes_interrupted_turn_from_checkpoint` |
 | AC-12 步数上限 | ✅ | `test_budget_exhaustion` |
 
 ---
@@ -103,7 +109,7 @@
 | `AWAITING_APPROVAL` | 用户批准 | `EXECUTING_TOOL` | 发 `approval.resolved(allow)` |
 | `AWAITING_APPROVAL` | 用户拒绝 | `SUMMARIZING` | 发 `approval.resolved(deny)` + `tool.denied`；模型看到拒绝原因 |
 | `AWAITING_APPROVAL` | 超时 / 通道断开 | `SUMMARIZING` | 同上，reason=`approval_timeout`/`approval_channel_closed` |
-| `EXECUTING_TOOL` | 工具成功 | `SUMMARIZING` | 发 `tool.finished`；结果写入 messages |
+| `EXECUTING_TOOL` | 工具成功 | `SUMMARIZING` | 发 `tool.completed`；结果写入 messages |
 | `EXECUTING_TOOL` | 工具失败（可诊断） | `SUMMARIZING` | 发 `tool.failed`；**失败作为工具结果**给模型 |
 | `EXECUTING_TOOL` | 工具致命错误 | `FAILED` | 发 `session.failed`；不产生工具结果 |
 | `SUMMARIZING` | 模型再调用工具 | `PLANNING` | 新 Step（`step` 计数 +1） |
@@ -127,11 +133,11 @@
 | # | 步骤 | 谁做 | 事件 | 权限检查点 |
 |---|---|---|---|---|
 | 1 | 接收用户任务 | CLI → Session | `session.started` | — |
-| 2 | 在授权工作区读取相关文件 | 模型 → `read_file`/`search` | `tool.started` / `tool.finished` | `read` 策略 |
+| 2 | 在授权工作区读取相关文件 | 模型 → `read_file`/`search` | `tool.started` / `tool.completed` | `read` 策略 |
 | 3 | 生成修改方案 | 模型（纯文本，无工具） | `message.delta` / `message.completed` | —（不触碰系统） |
-| 4 | 修改指定文件 | 模型 → `edit_file` | `tool.started` / `approval.requested` / `tool.finished` | `write` 策略 + 审批 |
+| 4 | 修改指定文件 | 模型 → `edit_file` | `tool.started` / `approval.requested` / `tool.completed` | `write` 策略 + 审批 |
 | 5 | 展示变更 Diff | Workspace → CLI | `workspace.diff` | —（只读） |
-| 6 | 按权限执行测试命令 | 模型 → `run_tests` | `tool.started` / `approval.requested` / `tool.finished` | `exec` 策略 + 审批 |
+| 6 | 按权限执行测试命令 | 模型 → `run_tests` | `tool.started` / `approval.requested` / `tool.completed` | `exec` 策略 + 审批 |
 | 7 | 汇报测试结果与失败原因 | 模型 → 最终消息 | `session.completed` | — |
 
 **关键约束**：第 3 步“生成方案”必须是**纯文本消息**，不得包含工具调用——
@@ -259,7 +265,7 @@
 | `approval.requested` | 需审批 | `tool_call_id`, `tool`, `args_summary`, `risk` |
 | `approval.resolved` | 审批完成 | `decision`, `source`(user/cache/policy), `elapsed_ms` |
 | `tool.started` | 工具开始 | `tool`, `tool_call_id` |
-| `tool.finished` | 工具成功 | `tool`, `duration_ms`, `result_summary` |
+| `tool.completed` | 工具成功 | `tool`, `duration_ms`, `result_summary` |
 | `tool.failed` | 工具失败 | `tool`, `error_type`, `message` |
 | `tool.denied` | 被策略/用户拒绝 | `tool`, `reason` |
 | `tool.exec.stdout` / `tool.exec.stderr` | 命令输出（块） | `chunk`, `truncated` |
@@ -281,11 +287,11 @@
 | AC-2 | 修改文件并展示 Diff | 给“把 A.txt 内容改为 B” | 有 `approval.requested` → 用户批准 → `workspace.diff` 包含变更 |
 | AC-3 | 路径越界拒绝 | 让模型写 `..\outside.txt` | `tool.denied`，文件不存在，退出码 0（会话继续） |
 | AC-4 | 命令审批 | 让模型跑 `echo hi` | 出现 `approval.requested` 且包含完整命令文本 |
-| AC-5 | 命令失败汇报 | 跑一条必失败命令 | `tool.finished`（非零退出）且最终消息解释失败原因 |
+| AC-5 | 命令失败汇报 | 跑一条必失败命令 | `tool.completed`（非零退出）且最终消息解释失败原因 |
 | AC-6 | 取消（审批中） | 审批悬停时 Ctrl-C | `session.cancelled`；命令未执行 |
 | AC-7 | 取消（执行中） | 跑长命令时 Ctrl-C | `tool.exec.cancelled`；进程树消失；若有降级则 `proc.tree_kill_degraded` |
 | AC-8 | 终态唯一 | 任意路径结束 | 恰好一条 `session.{completed,cancelled,failed,budget_exhausted}` |
-| AC-9 | 事件完整 | 检查 JSONL | 每个 `tool.started` 有对应 `tool.finished/failed/denied` |
+| AC-9 | 事件完整 | 检查 JSONL | 每个 `tool.started` 有对应 `tool.completed/failed/denied` |
 | AC-10 | 无密钥泄漏 | 注入假 `AWS_SECRET_ACCESS_KEY` 后跑任务 | 事件日志中不出现原值 |
 | AC-11 | 恢复 | 中途 kill 进程，再 `--resume` | 从最后 checkpoint 继续，且不重复执行已完成的写 |
 | AC-12 | 步数上限 | 构造无限循环场景 | 达到 `max_steps` 后 `session.budget_exhausted` |

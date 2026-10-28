@@ -1,8 +1,9 @@
 # TESTING · 测试策略与证据规范
 
-- 版本：v1.1（**已实现测试并实际执行**，2026-10-28）
+- 版本：v1.2（**已实现测试并实际执行**，2026-10-28）
 - 适用：所有贡献者、评审者
-- 关联：`README.md`、`DEVELOPMENT.md`、`SECURITY.md`、`specs/*`、`adr/001-engine-choice.md`
+- 关联：`README.md`、`DEVELOPMENT.md`、`SECURITY.md`、`specs/*`、
+  `adr/001-engine-choice.md`、`adr/002-session-persistence.md`
 
 ---
 
@@ -11,19 +12,21 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 110 passed（0 skipped）
+摘要: 165 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
 退出码: 0
-摘要: TOTAL 85%；permission 96%，workspace 87%，execution 82%
+摘要: TOTAL 86%；permission 96%，workspace 87%，execution 82%，
+      persistence/store 91%，session/service 96%，checkpoint 87%，
+      codebase/context 92%，codebase/index 88%，codebase/search 86%
 
 命令: uv run ruff format --check src tests
 退出码: 0
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 27 source files）
+退出码: 0（Success: no issues found in 39 source files）
 ```
 
 Agent 测试全部使用临时工作区与脚本化 fake model；**自动化测试未调用真实模型**、**未访问网络**。
@@ -88,7 +91,27 @@ Agent 测试全部使用临时工作区与脚本化 fake model；**自动化测�
 | unit | 数百 | ✅ 每次 | 否 |
 | integration | 数十 | ✅ 每次 | 否（fake model） |
 | e2e | 十余 | ✅ 每次 | 否（fake model） |
-| evals | 数个 | ❌ 手动/夜间 | **是**（可选，需 API key） |
+| evals | 10 个代码库任务 | ✅ 每次（确定性） | 否 |
+
+生命周期/恢复测试：
+
+- `tests/unit/test_persistence.py`：Session/Turn/Approval SQLite、状态转换、幂等、
+  并发恢复锁、应用重启、checkpoint 保存/缺失/损坏/版本不兼容。
+- `tests/integration/test_lifecycle.py`：持久化执行、checkpoint 恢复、工具副作用不重复、
+  审批持久化/拒绝、远程取消、失败终态。
+- `tests/e2e/test_cli.py`：CLI `session list/show/recover`、`cancel`、终态拒绝 resume。
+
+代码库理解测试：
+
+- `tests/unit/test_codebase_index.py`：扫描、排除、敏感文件、符号链接、限额、stale。
+- `tests/unit/test_codebase_search.py`：name/text/regex、过滤、行号、stale、边界。
+- `tests/unit/test_context_builder.py`：来源、预算、去重、stale、提示注入标记。
+- `tests/unit/test_codebase_symbols.py`：文本符号/调用点、语言降级、不冒充调用图。
+- `tests/unit/test_codebase_tool.py`：`codebase` 工具与 DeepAgents 工具节点集成。
+- `tests/unit/test_codebase_developer_tasks.py`：任务 A/B/C 回归（CLI→Agent 链路、
+  工具注册/调度/返回、修改前上下文）。
+- `evals/run_codebase_eval.py`：10 个确定性检索任务；结果在
+  `evals/results/codebase_retrieval.json`。
 
 ---
 
@@ -116,7 +139,7 @@ class ScriptedModel(BaseChatModel):
 
 - 通过 `_get_ls_params()` 报告 `provider="dca"` / `model_name="scripted"`，
   让 DeepAgents 的 `HarnessProfile` 能按 `dca:scripted` 注册；
-- 通过 `bind_tools()` 记录模型可见工具，用于断言“只有 5 个 DCA 工具”；
+- 通过 `bind_tools()` 记录模型可见工具，用于断言“只有 6 个 DCA 工具”；
 - 测试注入点在 `AgentAdapter(model=...)`，不需要 patch 框架内部；
 - **真实模型路径独立于测试**：没有 API key 时不运行。
 
@@ -157,10 +180,10 @@ class ScriptedModel(BaseChatModel):
 
 | 编号 | 断言 | 失败含义 | 实现位置 |
 |---|---|---|---|
-| CT-1 | 图的 checkpoint 能在新进程恢复 | 恢复语义变了 | 未实现（MVP 无 checkpoint） |
+| CT-1 | 图的 checkpoint 能在新进程恢复 | 恢复语义变了 | 已实现：`test_manager_resumes_interrupted_turn_from_checkpoint` |
 | CT-2 | `interrupt()` 恢复时节点**从头重跑** | `adr/001` D1.2 需重新评估 | 未使用 interrupt |
 | CT-3 | `stream_events`/`invoke` 能拿到工具调用 | 事件适配需重写 | `test_agent_adapter.py` |
-| CT-4 | 工具 schema 能注册且被模型“看到” | 工具注入方式变了 | `test_adapter_model_sees_exactly_the_five_dca_tools` |
+| CT-4 | 工具 schema 能注册且被模型“看到” | 工具注入方式变了 | `test_adapter_model_sees_exactly_the_six_dca_tools` |
 | CT-5 | 能否**排除**内置文件工具 | 影响 D1.3 | `test_deepagents_contract.py` |
 
 **A2 结论（实测）**：`HarnessProfile.excluded_tools` 只把内置工具从模型 schema 隐藏；
@@ -247,16 +270,21 @@ class ScriptedModel(BaseChatModel):
 
 | 用例 | 断言 |
 |---|---|
-| checkpoint 写入 | 能读回 |
-| 恢复 | 从 checkpoint 续跑，不重复已完成的写 |
-| checkpoint 损坏 | 明确报错，不静默从头开始 |
-| 事件日志 | 追加、可解析、每行合法 JSON |
+| Session/Turn/Approval 写入 | SQLite 能读回，时间/状态/request_id 正确 |
+| 非法状态转换 | `IllegalTransition`，原状态不变 |
+| checkpoint 写入 | 能读回，版本/thread/ID 记录 |
+| 恢复 | 从 checkpoint 续跑，不重复已完成的工具 |
+| checkpoint 缺失/损坏/版本不兼容 | 明确错误，不静默从头开始 |
+| 重复请求/并发恢复 | 唯一约束/租约生效，不重复执行 |
+| 事件日志 | 追加、可解析、每行合法 JSON、event_id 唯一、turn_id 正确 |
+| 审批等待后重启 | pending 标 expired；恢复不自动批准 |
 
 ---
 
 ## 8. 安全测试套件（我们自己的，不是 Codex 的）
 
-> 这些对应用户关心的 9 个场景。**它们是待编写、待执行的测试**，不是"已通过"。
+> 这些对应用户关心的安全场景。已实现/实际执行的测试位于 `tests/`；
+> 未执行或仅部分验证的项在本节末尾明确标注，不把 skip/部分验证写成 pass。
 
 | # | 场景 | 测试方式 | 通过标准 |
 |---|---|---|---|
@@ -309,7 +337,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  110 passed, 0 skipped（Windows 本机；自动化测试未调用真实模型；另有手工 DeepSeek smoke）
+摘要:  165 passed, 0 skipped（Windows 本机；自动化测试未调用真实模型；另有手工 DeepSeek smoke）
 ```
 
 规则：
@@ -345,7 +373,7 @@ class ScriptedModel(BaseChatModel):
 
 | 项 | v1 目标 | 实测 |
 |---|---|---|
-| 整体行覆盖 | ≥ 70% | **85%** |
+| 整体行覆盖 | ≥ 70% | **86%** |
 | `services/permission.py` | ≥ 90% | **96%** |
 | `services/workspace.py` | ≥ 85% | **87%** |
 | `services/execution.py` | ≥ 80% | **82%** |

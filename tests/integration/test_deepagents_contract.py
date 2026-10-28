@@ -43,6 +43,7 @@ def test_tool_node_contains_only_dca_implementations(workspace: Path) -> None:
     assert set(tools_by_name) == {
         "read_file",
         "search",
+        "codebase",
         "edit_file",
         "run_command",
         "run_tests",

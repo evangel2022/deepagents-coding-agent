@@ -21,11 +21,19 @@ Subscriber = Callable[[Event], None]
 
 
 class EventBus:
-    def __init__(self, session_id: str, recorder: EventRecorder | None = None) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        recorder: EventRecorder | None = None,
+        *,
+        turn_id: str = "",
+        start_seq: int = 0,
+    ) -> None:
         self.session_id = session_id
+        self.turn_id = turn_id
         self._recorder: EventRecorder = recorder or NullRecorder()
         self._lock = threading.RLock()
-        self._seq = 0
+        self._seq = start_seq
         self._events: list[Event] = []
         self._subscribers: list[Subscriber] = []
         self._subscriber_errors: list[str] = []
@@ -36,6 +44,11 @@ class EventBus:
     def events(self) -> tuple[Event, ...]:
         with self._lock:
             return tuple(self._events)
+
+    @property
+    def last_seq(self) -> int:
+        with self._lock:
+            return self._seq
 
     @property
     def recorder_path(self) -> Path | None:
@@ -64,6 +77,7 @@ class EventBus:
                 seq=self._seq,
                 ts=utc_now_iso(),
                 session_id=self.session_id,
+                turn_id=self.turn_id,
                 type=event_type,
                 payload=redact(payload or {}),
             )

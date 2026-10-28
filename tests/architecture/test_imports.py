@@ -39,6 +39,17 @@ def test_agent_adapter_does_not_import_workspace_or_execution() -> None:
         assert not forbidden, f"{path} imports {forbidden}"
 
 
+def test_persistence_does_not_import_business_modules() -> None:
+    for path in (SRC / "persistence").rglob("*.py"):
+        modules = _imports(path)
+        forbidden = {
+            module
+            for module in modules
+            if module.startswith(("dca.session", "dca.agent", "dca.tools", "dca.services"))
+        }
+        assert not forbidden, f"{path} imports {forbidden}"
+
+
 def test_no_shell_true_anywhere_in_source() -> None:
     for path in SRC.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))

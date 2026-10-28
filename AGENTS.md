@@ -14,10 +14,11 @@
 - 第一版执行环境：Windows 本机工作区
 - 能力：理解代码库、改文件、跑命令、跑测试、汇报结果
 
-**当前状态：v0.1.0 最小执行内核已实现**（2026-10-28）。代码在 `src/dca/`，测试在 `tests/`；
-110 tests passed，覆盖率 85%。已做一次 DeepSeek 真实模型 smoke（2026-10-28，见 README §7.2）；
-其他 provider 与自动化真实模型 e2e 未验证；checkpoint/resume、guard 图节点、
-L0、OS/网络隔离、`apply_patch`、流式 token 等仍未实现，详见 `README.md` §9–§10。
+**当前状态：v0.2.0 最小执行内核 + 生命周期持久化已实现**（2026-10-28）。代码在 `src/dca/`，测试在 `tests/`；
+165 tests passed，覆盖率 86%。已做一次 DeepSeek 真实模型 smoke（2026-10-28，见 README §7.2）；
+其他 provider 与自动化真实模型 e2e 未验证；Session/Turn/审批 SQLite 持久化与
+LangGraph checkpoint/显式 resume 已实现；代码库地图/检索/上下文与 `codebase` 工具已实现；
+guard 图节点、L0、OS/网络隔离、`apply_patch`、流式 token 等仍未实现，详见 `README.md` §9–§10。
 
 ---
 
@@ -33,7 +34,7 @@ L0、OS/网络隔离、`apply_patch`、流式 token 等仍未实现，详见 `RE
 | 2 | `ARCHITECTURE.md` | 9 个模块的边界与**依赖方向硬规则 R1–R6** |
 | 3 | `SECURITY.md` | 允许/拒绝/审批/异常四条路径、安全等级 |
 | 4 | `specs/agent-execution-loop.md` | 执行闭环状态机与取消语义 |
-| 5 | `specs/workspace-and-tools.md` | 5 个工具的输入输出与失败语义 |
+| 5 | `specs/workspace-and-tools.md` | 6 个工具的输入输出与失败语义 |
 | 6 | `TESTING.md` | 什么算“测过了” |
 
 研究依据在 `E:\codex-research`（只读）。**不要在未读的情况下引用 Codex 行为。**
@@ -137,28 +138,37 @@ E:\deepagents-coding-agent\
 ├── README.md
 ├── AGENTS.md / ARCHITECTURE.md / SECURITY.md / DEVELOPMENT.md / TESTING.md
 ├── adr/
-│   └── 001-engine-choice.md
+│   ├── 001-engine-choice.md
+│   └── 002-session-persistence.md
 ├── specs/
 │   ├── agent-execution-loop.md
-│   └── workspace-and-tools.md
+│   ├── workspace-and-tools.md
+│   ├── session-turn-lifecycle.md
+│   ├── recovery-and-cancellation.md
+│   ├── codebase-indexing.md
+│   ├── code-search.md
+│   └── context-builder.md
+├── docs/
+│   └── CODEBASE-UNDERSTANDING.md
 ├── src/dca/                  # 已实现主包
 │   ├── cli/
 │   ├── session/
 │   ├── agent/
-│   ├── tools/
+│   ├── tools/                # 6 个模型工具 + codebase 子模块
 │   ├── services/
 │   │   ├── workspace.py
 │   │   ├── execution.py
 │   │   ├── permission.py
 │   │   └── policy.py
 │   ├── events/
-│   └── persistence/          # MVP 仅占位说明（JSONL 审计在 events）
+│   └── persistence/          # SQLite Session/Turn/Approval + checkpoint
 ├── tests/
 │   ├── unit/
 │   ├── integration/
 │   ├── e2e/
-│   └── architecture/
-└── evals/                    # 未实现（计划）
+│   ├── architecture/
+│   └── fixtures/mini_repo/
+└── evals/                    # 10 个代码检索评测任务 + 实际结果
 ```
 
 > 目录与模块已实际创建；未实现项见 `README.md` §9。

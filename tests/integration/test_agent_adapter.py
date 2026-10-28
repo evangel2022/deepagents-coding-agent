@@ -32,7 +32,7 @@ def _tools(workspace: Path):
     return build_tools(context), bus
 
 
-def test_adapter_model_sees_exactly_the_five_dca_tools(workspace: Path) -> None:
+def test_adapter_model_sees_exactly_the_six_dca_tools(workspace: Path) -> None:
     tools, _bus = _tools(workspace)
     model = ScriptedModel(responses=[AIMessage(content="done")])
     adapter = AgentAdapter(model, tools)
@@ -40,6 +40,7 @@ def test_adapter_model_sees_exactly_the_five_dca_tools(workspace: Path) -> None:
     assert adapter.tool_names == {
         "read_file",
         "search",
+        "codebase",
         "edit_file",
         "run_command",
         "run_tests",

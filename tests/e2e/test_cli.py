@@ -9,6 +9,8 @@ from langchain_core.messages import AIMessage
 from tests.support import AllowAll, DenyAll, ScriptedModel
 
 from dca.cli.main import main
+from dca.persistence import TurnStatus
+from dca.session import SessionService
 
 
 def _edit_task(workspace: Path, approvals) -> int:
@@ -129,3 +131,54 @@ def test_doctor_subprocess_uses_utf8(workspace: Path) -> None:
     assert completed.returncode == 0
     assert "[ok] deepagents" in completed.stdout
     assert "安全等级: L1" in completed.stdout
+
+
+def test_cli_persists_session_and_exposes_queries(workspace: Path, capsys) -> None:
+    assert _edit_task(workspace, AllowAll()) == 0
+    service = SessionService(workspace)
+    sessions = service.list_sessions()
+    assert len(sessions) == 1
+    session = sessions[0]
+    turns = service.list_turns(session.session_id)
+    assert len(turns) == 1
+    assert turns[0].status is TurnStatus.COMPLETED
+    events = [
+        json.loads(line)
+        for line in Path(turns[0].checkpoint_path)
+        .parent.joinpath("events.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line
+    ]
+    assert any(event["type"] == "turn.created" for event in events)
+    assert any(event["type"] == "turn.completed" for event in events)
+    assert all(event["event_id"] for event in events)
+    assert all(event["turn_id"] == turns[0].turn_id for event in events)
+
+    assert main(["session", "list", "--cwd", str(workspace)]) == 0
+    output = capsys.readouterr().out
+    assert session.session_id in output
+    assert main(["session", "show", session.session_id, "--cwd", str(workspace)]) == 0
+    show_output = capsys.readouterr().out
+    assert turns[0].turn_id in show_output
+
+    # A completed turn is terminal and cannot be resumed.
+    assert main(["resume", turns[0].turn_id, "--cwd", str(workspace)]) == 4
+
+
+def test_cli_cancel_and_recover_commands(workspace: Path, capsys) -> None:
+    service = SessionService(workspace)
+    session = service.create_session(model_label="test:model", request_id="cli-cancel-s")
+    turn = service.create_turn(session.session_id, task="cancel me", request_id="cli-cancel-t")
+    service.transition(turn.turn_id, TurnStatus.RUNNING)
+
+    assert main(["cancel", turn.turn_id, "--cwd", str(workspace)]) == 0
+    assert service.store.cancel_reason(turn.turn_id) == "user"
+    capsys.readouterr()
+
+    assert main(["session", "recover", session.session_id, "--cwd", str(workspace)]) == 0
+    assert service.get_turn(turn.turn_id).status is TurnStatus.INTERRUPTED
+    capsys.readouterr()
+
+    assert main(["cancel", turn.turn_id, "--cwd", str(workspace)]) == 0
+    assert service.get_turn(turn.turn_id).status is TurnStatus.CANCELLED

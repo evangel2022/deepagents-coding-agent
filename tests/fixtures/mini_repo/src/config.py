@@ -1,0 +1,2 @@
+DEFAULT_LIMIT = 10
+FEATURE_FLAG = "widgets-v1"

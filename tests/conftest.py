@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import sys
 from pathlib import Path
 
@@ -64,3 +65,25 @@ def outside(tmp_path: Path) -> Path:
     directory.mkdir()
     (directory / "secret.txt").write_text("outside secret\n", encoding="utf-8")
     return directory
+
+
+@pytest.fixture
+def mini_repo(tmp_path: Path) -> Path:
+    """A copied mini repository with excluded/sensitive/binary artifacts.
+
+    The source fixture is read-only test data; every test mutates its own
+    temporary copy.  Excluded and sensitive paths are created here so the
+    fixture remains small and is not accidentally committed as real secrets.
+    """
+
+    source = Path(__file__).parent / "fixtures" / "mini_repo"
+    target = tmp_path / "mini_repo"
+    shutil.copytree(source, target)
+    for relative in (".git", ".venv", "node_modules", "build", "__pycache__"):
+        directory = target / relative
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "ignored.txt").write_text("must not be indexed\n", encoding="utf-8")
+    (target / ".env").write_text("API_KEY=super-secret\n", encoding="utf-8")
+    (target / "secrets.pem").write_text("-----BEGIN PRIVATE KEY-----\n", encoding="utf-8")
+    (target / "src" / "blob.bin").write_bytes(b"\x00\x01\x02\x03")
+    return target

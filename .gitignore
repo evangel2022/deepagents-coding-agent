@@ -16,6 +16,12 @@ htmlcov/
 .tmp_*/
 scratch_*.py
 
+# First-round acceptance evidence (kept locally, not committed)
+.acceptance_ws/
+.acceptance_outside/
+.acceptance_*.py
+acceptance_output.json
+
 # OS
 Thumbs.db
 Desktop.ini
