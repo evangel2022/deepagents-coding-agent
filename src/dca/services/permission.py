@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import queue
 import threading
 import time
@@ -44,6 +45,8 @@ class ApprovalRequest:
     argv: tuple[str, ...] | None = None
     cwd: str | None = None
     approval_id: str = ""
+    session_id: str = ""
+    workspace_root: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,50 @@ _READ_TOOLS = {"read_file", "search", "codebase"}
 _WRITE_TOOLS = {"edit_file"}
 _EXEC_TOOLS = {"run_command", "run_tests"}
 
+# Risk classification is not a sandbox.  It ensures that an allow-list cannot
+# silently turn a shell interpreter or an obvious network client into an
+# unattended execution path.
+_SHELL_EXECUTABLES = {
+    "cmd",
+    "cmd.exe",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+    "bash",
+    "sh",
+    "zsh",
+    "wsl",
+    "cscript",
+    "cscript.exe",
+    "wscript",
+    "wscript.exe",
+    "mshta",
+    "mshta.exe",
+    "rundll32",
+    "rundll32.exe",
+}
+_NETWORK_EXECUTABLES = {
+    "curl",
+    "curl.exe",
+    "wget",
+    "wget.exe",
+    "ssh",
+    "ssh.exe",
+    "scp",
+    "scp.exe",
+    "sftp",
+    "sftp.exe",
+    "ftp",
+    "ftp.exe",
+    "nc",
+    "ncat",
+    "telnet",
+    "telnet.exe",
+    "invoke-webrequest",
+    "invoke-restmethod",
+}
+
 
 class PermissionService:
     def __init__(
@@ -89,6 +136,7 @@ class PermissionService:
         interactive: bool = True,
         approval_timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
         read_only: bool = False,
+        workspace_root: str | None = None,
     ) -> None:
         self.policy = policy
         self._events = events
@@ -96,8 +144,10 @@ class PermissionService:
         self._interactive = interactive
         self._approval_timeout_s = approval_timeout_s
         self.read_only = read_only
+        self._workspace_root = workspace_root or ""
         self._cache: set[tuple[str, str]] = set()
         self._cache_lock = threading.Lock()
+        self._denied_operations: set[str] = set()
 
     def test_command(self, command_id: str) -> TestCommand | None:
         return self.policy.test_command(command_id)
@@ -116,6 +166,24 @@ class PermissionService:
         if tool not in _READ_TOOLS | _WRITE_TOOLS | _EXEC_TOOLS:
             return self._error(tool, args, "unknown_tool", "未知工具")
         args_hash = args_hash_of(args)
+        fingerprint = self._operation_fingerprint(tool, args, argv, cwd)
+        if fingerprint and fingerprint in self._denied_operations:
+            self._events.emit(
+                "security.operation_denied",
+                {
+                    "tool": tool,
+                    "tool_call_id": tool_call_id,
+                    "reason": "previously_denied",
+                    "fingerprint": fingerprint,
+                },
+            )
+            return self._deny(
+                tool,
+                args,
+                "previously_denied",
+                "同一执行/写入操作此前已被拒绝，本会话不再自动执行",
+                args_hash=args_hash,
+            )
 
         if tool in _READ_TOOLS:
             if resolved is None:
@@ -158,6 +226,30 @@ class PermissionService:
             return self._deny(tool, args, "read_only", "只读模式禁止执行命令", args_hash=args_hash)
         if not argv:
             return self._error(tool, args, "missing_argv", "工具缺少 argv")
+        if _is_shell_argv(argv) and not self.policy.allow_shell:
+            return self._ask(
+                tool,
+                args,
+                args_hash,
+                risk="SHELL INTERPRETER: 当前没有操作系统级沙箱；解释器可绕过简单命令过滤",
+                details="命令 (argv): " + json.dumps(list(argv), ensure_ascii=False),
+                argv=argv,
+                cwd=cwd,
+                tool_call_id=tool_call_id,
+                cancel_token=cancel_token,
+            )
+        if _is_network_argv(argv) and not self.policy.allow_network:
+            return self._ask(
+                tool,
+                args,
+                args_hash,
+                risk="NETWORK CLIENT: 当前没有网络隔离；可能发起外部网络访问/数据外传",
+                details="命令 (argv): " + json.dumps(list(argv), ensure_ascii=False),
+                argv=argv,
+                cwd=cwd,
+                tool_call_id=tool_call_id,
+                cancel_token=cancel_token,
+            )
         if self.policy.allows_argv(argv):
             return PermissionResult(Decision.ALLOW, "command_allowlist", "policy", args_hash)
         return self._ask(
@@ -191,6 +283,7 @@ class PermissionService:
             if key in self._cache:
                 return PermissionResult(Decision.ALLOW, "session_cache", "cache", args_hash)
         if not self._interactive or self._approval is None:
+            self._remember_denial(tool, args, argv, cwd, "approval_unavailable")
             return self._deny(
                 tool,
                 args,
@@ -212,6 +305,8 @@ class PermissionService:
             argv=argv,
             cwd=cwd,
             approval_id=f"ap-{uuid.uuid4().hex[:16]}",
+            session_id=self._events.session_id,
+            workspace_root=self._workspace_root,
         )
         self._events.emit(
             "approval.requested",
@@ -226,6 +321,8 @@ class PermissionService:
                 "path": path,
                 "argv": list(argv) if argv else None,
                 "cwd": cwd,
+                "session_id": self._events.session_id,
+                "workspace_root": self._workspace_root,
                 "expires_in_s": self._approval_timeout_s,
             },
         )
@@ -236,6 +333,7 @@ class PermissionService:
             cancelled = cancel_token is not None and cancel_token.is_set()
             reason = "cancelled" if cancelled else "approval_timeout"
             message = "审批被取消" if cancelled else "审批超时或通道关闭"
+            self._remember_denial(tool, args, argv, cwd, reason)
             self._events.emit(
                 "approval.resolved",
                 {
@@ -257,6 +355,7 @@ class PermissionService:
                 elapsed_ms=elapsed_ms,
             )
         if isinstance(outcome, BaseException):
+            self._remember_denial(tool, args, argv, cwd, "approval_error")
             self._events.emit(
                 "approval.resolved",
                 {
@@ -289,6 +388,7 @@ class PermissionService:
                 )
             current_hash = args_hash_of(args)
             if current_hash != args_hash:
+                self._remember_denial(tool, args, argv, cwd, "approval_mismatch")
                 self._events.emit(
                     "approval.mismatch",
                     {
@@ -353,6 +453,7 @@ class PermissionService:
                 "elapsed_ms": elapsed_ms,
             },
         )
+        self._remember_denial(tool, args, argv, cwd, "user_denied")
         return self._deny(
             tool,
             args,
@@ -389,6 +490,52 @@ class PermissionService:
             except queue.Empty:
                 continue
 
+    def _remember_denial(
+        self,
+        tool: str,
+        args: dict[str, Any],
+        argv: tuple[str, ...] | None,
+        cwd: str | None,
+        reason: str,
+    ) -> None:
+        fingerprint = self._operation_fingerprint(tool, args, argv, cwd)
+        if not fingerprint:
+            return
+        self._denied_operations.add(fingerprint)
+        self._events.emit(
+            "security.operation_denied",
+            {
+                "tool": tool,
+                "reason": reason,
+                "fingerprint": fingerprint,
+            },
+        )
+
+    @staticmethod
+    def _operation_fingerprint(
+        tool: str,
+        args: dict[str, Any],
+        argv: tuple[str, ...] | None,
+        cwd: str | None,
+    ) -> str | None:
+        if tool in _EXEC_TOOLS and argv:
+            env_extra = args.get("env_extra")
+            canonical = json.dumps(
+                {
+                    "argv": list(argv),
+                    "cwd": cwd or "",
+                    "env": env_extra if isinstance(env_extra, dict) else {},
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+            return "exec:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if tool in _WRITE_TOOLS:
+            return "write:" + args_hash_of(args)
+        return None
+
     def _deny(
         self,
         tool: str,
@@ -418,6 +565,14 @@ class PermissionService:
             "policy",
             args_hash_of(args),
         )
+
+
+def _is_shell_argv(argv: tuple[str, ...]) -> bool:
+    return os.path.basename(argv[0]).casefold() in _SHELL_EXECUTABLES
+
+
+def _is_network_argv(argv: tuple[str, ...]) -> bool:
+    return os.path.basename(argv[0]).casefold() in _NETWORK_EXECUTABLES
 
 
 def args_hash_of(args: dict[str, Any]) -> str:

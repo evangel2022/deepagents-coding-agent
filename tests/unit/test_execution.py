@@ -175,3 +175,19 @@ def test_shell_is_not_an_os_sandbox(outside: Path, workspace: Path) -> None:
     assert marker.exists()
     assert "未启用" in SECURITY_BANNER
     assert "操作系统级文件隔离" in SECURITY_BANNER
+
+
+def test_requires_isolation_fails_closed(workspace: Path) -> None:
+    marker = workspace / "isolation-marker.txt"
+    result = ExecutionService(workspace).run(
+        CommandSpec(
+            argv=_python(f"from pathlib import Path; Path({str(marker)!r}).write_text('x')"),
+            cwd=workspace,
+            timeout_s=10,
+            requires_isolation=True,
+        )
+    )
+    assert result.status == "error"
+    assert result.error_type == "isolation_unavailable"
+    assert result.exit_code is None
+    assert not marker.exists()

@@ -58,6 +58,7 @@ from dca.services.policy import Policy
 from dca.services.workspace import WorkspaceService
 from dca.session.service import SessionService
 from dca.tools import ToolContext, build_tools
+from dca.tools.scope import WriteScope
 
 
 class SessionStatus(StrEnum):
@@ -128,10 +129,12 @@ class SessionConfig:
     model_label: str | None = None
     event_subscriber: Callable[[Event], None] | None = None
     lifecycle: SessionService | None = None
+    assistant_delta: Callable[[str], None] | None = None
     session_id: str | None = None
     turn_id: str | None = None
     request_id: str | None = None
     resume: bool = False
+    write_scope: WriteScope | None = None
 
 
 @dataclass(frozen=True)
@@ -411,6 +414,7 @@ class TaskSessionManager:
                 interactive=config.interactive,
                 approval_timeout_s=config.approval_timeout_s,
                 read_only=config.read_only,
+                workspace_root=str(workspace.root),
             )
             execution = ExecutionService(workspace.root)
             context = ToolContext(
@@ -422,6 +426,7 @@ class TaskSessionManager:
                 cancel_token=token,
                 command_timeout_s=config.command_timeout_s,
                 test_timeout_s=config.test_timeout_s,
+                write_scope=config.write_scope,
             )
             tools = build_tools(context)
             adapter = AgentAdapter(
@@ -457,6 +462,7 @@ class TaskSessionManager:
                 thread_id=turn_id or None,
                 resume=config.resume,
                 allow_tool_node=allow_tool_node,
+                assistant_delta=config.assistant_delta,
             )
             bus.emit(
                 "agent.progress",

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -33,6 +34,15 @@ from dca.session import (
     SessionService,
     TaskSessionManager,
     TurnStatus,
+    open_workspace,
+)
+from dca.workflow import (
+    CodeChangeWorkflow,
+    SessionAgentRunner,
+    WorkflowOptions,
+    WorkflowProgress,
+    WorkflowStatus,
+    commands_from_argv,
 )
 
 EXIT_CANCELLED = 130
@@ -106,6 +116,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="幂等请求 ID；相同 ID 的已完成 Turn 不会被重复执行",
     )
 
+    change = sub.add_parser("change", help="受控修改 -> Diff 审查 -> 验证 -> 报告")
+    change.add_argument("task", nargs="*", help="任务文本（与 --task-file 二选一）")
+    change.add_argument("--task-file", type=Path, help="从 UTF-8 文件读取任务")
+    change.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
+    change.add_argument("--model", default=None, help="模型标识，如 anthropic:claude-sonnet-4-5")
+    change.add_argument(
+        "--allow-file",
+        action="append",
+        default=[],
+        help="本轮允许修改的文件（可重复；不传则由代码库上下文规划）",
+    )
+    change.add_argument(
+        "--verify-command",
+        action="append",
+        default=[],
+        help="显式验证命令（可重复；不传则只发现项目支持的 pytest 命令）",
+    )
+    change.add_argument(
+        "--max-repairs",
+        type=int,
+        default=3,
+        help="最多自动修复尝试轮数（0..3）",
+    )
+    change.add_argument(
+        "--human-approved",
+        action="store_true",
+        help="确认高风险计划；否则高风险计划停在审批阶段",
+    )
+    change.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
+    change.add_argument("--timeout", type=float, default=DEFAULT_SESSION_TIMEOUT_S)
+    change.add_argument("--approval-timeout", type=float, default=DEFAULT_APPROVAL_TIMEOUT_S)
+    change.add_argument("--non-interactive", action="store_true")
+    change.add_argument("--quiet", action="store_true")
+
+    tui = sub.add_parser("tui", help="启动交互式 Textual TUI")
+    tui.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
+    tui.add_argument("--model", default=None, help="模型标识；也可启动后用 /model 设置")
+    tui.add_argument(
+        "--allow-file",
+        action="append",
+        default=[],
+        help="允许修改的文件（可重复；不传由代码库上下文规划）",
+    )
+    tui.add_argument("--max-repairs", type=int, default=1, help="自动修复上限 0..3")
+    tui.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
+    tui.add_argument("--timeout", type=float, default=DEFAULT_SESSION_TIMEOUT_S)
+    tui.add_argument("--approval-timeout", type=float, default=DEFAULT_APPROVAL_TIMEOUT_S)
+    tui.add_argument("--read-only", action="store_true", help="只读模式")
+
     resume = sub.add_parser("resume", help="恢复 interrupted Turn")
     resume.add_argument("turn_id", help="Turn ID")
     resume.add_argument("--cwd", type=Path, default=None, help="工作区根目录")
@@ -149,6 +208,10 @@ def main(
         args = parser.parse_args(argv)
         if args.command == "run":
             return _cmd_run(args, parser, model=model, approval_handler=approval_handler)
+        if args.command == "change":
+            return _cmd_change(args, parser, model=model, approval_handler=approval_handler)
+        if args.command == "tui":
+            return _cmd_tui(args, parser, model=model)
         if args.command == "resume":
             return _cmd_resume(args, parser, model=model, approval_handler=approval_handler)
         if args.command == "cancel":
@@ -240,6 +303,135 @@ def _cmd_run(
         return EXIT_FAILURE
     _print_result(result)
     return result.exit_code
+
+
+def _cmd_change(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    model: Any | None,
+    approval_handler: Any | None,
+) -> int:
+    task = _read_task(args, parser)
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    if not cwd.exists() or not cwd.is_dir():
+        parser.error(f"--cwd 不是存在的目录: {cwd}")
+    if args.max_steps < 1:
+        parser.error("--max-steps 必须 >= 1")
+    if args.max_repairs < 0 or args.max_repairs > 3:
+        parser.error("--max-repairs 必须在 0..3")
+    if args.timeout <= 0 or args.approval_timeout <= 0:
+        parser.error("--timeout/--approval-timeout 必须 > 0")
+    selected_model = model if model is not None else (args.model or os.environ.get("DCA_MODEL"))
+    if selected_model is None:
+        parser.error("需要 --model 或环境变量 DCA_MODEL")
+    interactive = approval_handler is not None or (not args.non_interactive and sys.stdin.isatty())
+    handler = approval_handler
+    if handler is None and interactive:
+        handler = ConsoleApprovalHandler()
+    try:
+        verify_commands = commands_from_argv(args.verify_command) if args.verify_command else None
+        workspace = open_workspace(cwd)
+        base = SessionConfig(
+            task=task,
+            workspace_root=cwd,
+            model=selected_model,
+            max_steps=args.max_steps,
+            session_timeout_s=args.timeout,
+            approval_timeout_s=args.approval_timeout,
+            interactive=interactive,
+            approval_handler=handler,
+            event_subscriber=EventRenderer(quiet=args.quiet),
+            lifecycle=SessionService(cwd),
+        )
+
+        def progress(event: WorkflowProgress) -> None:
+            if not args.quiet:
+                print(
+                    f"[workflow] {event.stage.value}: {event.message}",
+                    file=sys.stderr,
+                )
+
+        workflow = CodeChangeWorkflow(workspace, SessionAgentRunner(base), progress=progress)
+        report = workflow.run(
+            task,
+            WorkflowOptions(
+                allowed_files=tuple(args.allow_file),
+                verification_commands=verify_commands,
+                max_repairs=args.max_repairs,
+                human_approved=args.human_approved,
+            ),
+        )
+    except KeyboardInterrupt:
+        print("已取消（Ctrl-C）。", file=sys.stderr)
+        return EXIT_CANCELLED
+    except (DcaError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    if report.status is WorkflowStatus.CANCELLED:
+        return EXIT_CANCELLED
+    return 0 if report.passed else EXIT_FAILURE
+
+
+def _cmd_tui(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    model: Any | None,
+) -> int:
+    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
+    if not cwd.exists() or not cwd.is_dir():
+        parser.error(f"--cwd 不是存在的目录: {cwd}")
+    if args.max_steps < 1:
+        parser.error("--max-steps 必须 >= 1")
+    if args.max_repairs < 0 or args.max_repairs > 3:
+        parser.error("--max-repairs 必须在 0..3")
+    if args.timeout <= 0 or args.approval_timeout <= 0:
+        parser.error("--timeout/--approval-timeout 必须 > 0")
+    explicit_model = model if model is not None else args.model
+    try:
+        from dca.model_config import ModelConfigError, ModelConfigService, select_startup_model
+        from dca.tui.app import run_tui
+        from dca.tui.controller import TuiController
+
+        service = ModelConfigService()
+        active_profile = ""
+        startup_note = ""
+        selected_model: Any | None = explicit_model
+        if explicit_model is None:
+            try:
+                startup = select_startup_model(
+                    service,
+                    explicit_model=None,
+                    env_model=os.environ.get("DCA_MODEL"),
+                )
+                selected_model = startup.model
+                active_profile = startup.profile_name
+            except ModelConfigError as exc:
+                startup_note = f"{exc.message}；使用 /settings 修复"
+                selected_model = None
+        workspace = open_workspace(cwd)
+        controller = TuiController(
+            workspace,
+            selected_model,
+            read_only=args.read_only,
+            allowed_files=tuple(args.allow_file),
+            max_repairs=args.max_repairs,
+            max_steps=args.max_steps,
+            session_timeout_s=args.timeout,
+            approval_timeout_s=args.approval_timeout,
+            model_config=service,
+            active_profile=active_profile,
+            startup_note=startup_note,
+        )
+        return run_tui(controller, approval_timeout_s=args.approval_timeout)
+    except KeyboardInterrupt:
+        print("已取消（Ctrl-C）。", file=sys.stderr)
+        return EXIT_CANCELLED
+    except DcaError as exc:
+        print(f"错误: {exc.message}", file=sys.stderr)
+        return EXIT_FAILURE
 
 
 def _cmd_resume(

@@ -9,7 +9,7 @@ from dca.session.manager import (
     TaskSessionManager,
     TestRunRecord,
 )
-from dca.session.service import LoadedSession, SessionService
+from dca.session.service import LoadedSession, SessionService, open_workspace
 
 __all__ = [
     "ApprovalStatus",
@@ -22,4 +22,5 @@ __all__ = [
     "TaskSessionManager",
     "TestRunRecord",
     "TurnStatus",
+    "open_workspace",
 ]

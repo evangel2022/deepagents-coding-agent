@@ -20,6 +20,12 @@
 
 未实现：`apply_patch`、删除工具、非 pytest 解析器、按行号区间替换、`search` 跟随符号链接。
 
+### 0.1 写入范围守卫
+
+`edit_file` 在 Permission 之前读取可选的 `ToolContext.write_scope`。只有工作流
+提供的 `ChangeSetManager` 非空时才启用；越界/受保护/已有未提交修改的目标返回
+结构化拒绝，不写文件。旧调用不设置该字段时行为不变。
+
 与设计差异：
 
 - `read_file` 工作区外：设计为 `ASK`，实现为 **`DENY`**（更严格）；
@@ -72,16 +78,18 @@
 `.dca/policy.toml`（仅当用户创建时生效）：
 
 ```toml
-# 示例，非已实现
+# 已实现字段：allow_commands / allow_shell / allow_network / test.commands
 [read]
-allow_outside = false          # 是否允许读工作区外（仍会 ASK）
+allow_outside = false          # 设计建议；当前 read_file 越界直接 DENY
 
 [write]
 protect = [".git/**", ".dca/**", "**/*.pem", "**/id_rsa*"]
 
 [exec]
 allow_commands = ["git status", "git diff", "pytest", "python -m pytest"]
-timeout_s = 120
+allow_shell = false            # 默认；true 才允许 shell 解释器自动 allowlist
+allow_network = false          # 默认；true 才允许明显网络客户端自动 allowlist
+timeout_s = 120                # 设计建议；当前 CLI/config 控制
 test_timeout_s = 600
 
 [secrets]

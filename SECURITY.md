@@ -13,7 +13,8 @@
 
 **已实现**：L1 `strict-approval`。文件工具路径边界、受保护路径、命令审批/白名单、
 环境变量白名单、超时/取消、JSONL 审计、密钥打码、Session/Turn/Approval SQLite、
-LangGraph SQLite checkpoint、显式恢复、跨进程取消标记、受控 codebase 索引/搜索/上下文。
+LangGraph SQLite checkpoint、显式恢复、跨进程取消标记、受控 codebase 索引/搜索/上下文、
+代码修改/验证工作流、shell/network 风险门、拒绝指纹与 `requires_isolation` fail-closed。
 
 **已实测**：
 
@@ -59,6 +60,52 @@ OS 进程存活探测、exactly-once。
 - 正则由 Python `re` 执行，**没有超时隔离**；通过 query/字节/结果上限降低风险，
   不声称对灾难性回溯完全安全。
 - `map`/`search`/`context` 的路径和摘要按工作区数据保护；索引当前只驻留内存。
+
+### 0.3 Code Change Workflow 的安全边界
+
+- 写入前先经现有 `WorkspaceService.resolve` + Permission，再由可选 `write_scope`
+  检查计划范围；越界/受保护/脏目标返回结构化拒绝，不写文件。
+- 基线记录 Git status 和有界 SHA-256；目标已有未提交修改时不覆盖，不自动
+  stash/checkout/reset/clean。
+- 不跟随 symlink/junction；不使用 shell；验证命令是显式 argv。
+- 高风险计划（安全/权限/凭据/删除/迁移等）在 Agent 前停止，除非显式
+  `--human-approved`；工具级 ASK 仍照常走审批。
+- DiffReviewer 阻断范围外修改、删除、秘密、`shell=True`、`eval/exec`、脏目标修改。
+- 没有 OS 沙箱；验证命令仍可访问工作区外资源。没有 exactly-once；修复重试和
+  外部命令可能重复副作用。
+- 规划阶段只读；但基线后到写入之间没有 OS 级文件锁，存在并发写入竞态。
+- 报告包含 Diff/命令输出摘要，可能含敏感项目内容；按工作区数据保护。
+
+### 0.4 权限/执行加固与威胁模型
+
+- `Policy` 新增 `allow_shell` / `allow_network`，默认均为 **false**；即使命令在
+  allowlist 中，明显 shell 解释器/网络客户端也强制 ASK，而不是自动执行。
+- 被用户拒绝/超时/审批异常的写或执行操作会记录**本会话拒绝指纹**；同一
+  `run_command`/`run_tests` 执行请求即使换工具路径也会 `previously_denied`。
+- `env_extra` 拒绝受保护名称和常见凭据类环境变量名（`*KEY*`/`*TOKEN*`/
+  `AWS_*`/`OPENAI_*` 等）。
+- 受保护路径扩展到 `.ssh`/`.aws`/`.azure`/`.gcloud`/`.kube`、`.netrc`、
+  `.npmrc`、`.pypirc`、`.git-credentials`、`*.p12/*.pfx/*.jks/*.keystore`。
+- `ExecutionService` 新增 `requires_isolation=True`：没有 OS 后端时返回
+  `isolation_unavailable`，不启动宿主机进程。
+- 本机只读探测发现 Docker CLI 与 `wsl.exe` 存在，但未验证 daemon/隔离发行版/
+  Windows Sandbox；**未接入任何 OS 隔离后端**。
+- 威胁模型、剩余风险和测试映射见
+  [`specs/security-execution.md`](specs/security-execution.md)。
+
+### 0.5 模型 API Key 与配置边界
+
+- 普通配置 `%APPDATA%\dca\config.json` 只含 provider/model/URL/参数/credential_ref，
+  **不含 API key**。
+- Windows 使用 Credential Manager（`CredWriteW/CredReadW`）；后端不可用时拒绝保存，
+  不回退为明文。
+- API key 不显示在 TUI（password 输入），不写入事件/日志/错误；连接错误用
+  `redact_text` 并额外替换完整 key。
+- 同一 Windows 用户账户下的其他程序仍可能访问该凭据，Credential Manager 不是
+  跨账户/恶意软件隔离。
+- 旧配置若含 `api_key`/`key` 字段会拒绝读取并提示手动迁移，不会自动删除用户数据。
+- 详见 [`docs/MODEL_CONFIG.md`](docs/MODEL_CONFIG.md)。
+
 
 ---
 
@@ -452,6 +499,12 @@ NUMBER_OF_PROCESSORS, PATHEXT, COMSPEC, LANG/LC_*（可选）
 | S6 | 审批超时是否真能中断 | **已验证**：0.2s 超时拒绝，命令未执行 |
 | S7 | checkpoint 是否可恢复且不重跑已完成工具 | **已验证**：节点恢复/工具计数测试；审批等待中杀进程可重入并重新审批；无 pending/expired 证据时拒绝 |
 | S8 | 崩溃期间 OS 子进程是否仍存活 | **未验证**：没有 OS 进程存活探测；只记录/终止受管理进程 |
+| S9 | shell/network allowlist 风险门 | **已验证**：默认强制 ASK；policy 显式 true 才允许 allowlist |
+| S10 | 拒绝后换工具路径重试 | **已验证**：拒绝指纹使 `run_tests` 复用同一 argv/cwd 时 `previously_denied` |
+| S11 | 敏感 env override | **已验证**：`OPENAI_API_KEY` 等被拒绝为 `invalid_env` |
+| S12 | 扩展凭据路径 | **已验证**：`.ssh`、`.aws`、`.netrc`、`.npmrc`、`*.p12` 等被标记 |
+| S13 | 无隔离时 `requires_isolation` | **已验证**：返回 `isolation_unavailable`，不启动进程 |
+| S14 | Docker/WSL/Windows Sandbox 隔离 | **未验证/未接入**：仅检测到 CLI/可执行文件；未验证 daemon/功能 |
 
 ---
 

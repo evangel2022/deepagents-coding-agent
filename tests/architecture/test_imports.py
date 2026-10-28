@@ -50,6 +50,13 @@ def test_persistence_does_not_import_business_modules() -> None:
         assert not forbidden, f"{path} imports {forbidden}"
 
 
+def test_workflow_does_not_import_execution_directly() -> None:
+    for path in (SRC / "workflow").rglob("*.py"):
+        modules = _imports(path)
+        forbidden = {module for module in modules if module.startswith("dca.services.execution")}
+        assert not forbidden, f"{path} imports {forbidden}; use dca.tools.process"
+
+
 def test_no_shell_true_anywhere_in_source() -> None:
     for path in SRC.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))

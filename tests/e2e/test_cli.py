@@ -182,3 +182,48 @@ def test_cli_cancel_and_recover_commands(workspace: Path, capsys) -> None:
 
     assert main(["cancel", turn.turn_id, "--cwd", str(workspace)]) == 0
     assert service.get_turn(turn.turn_id).status is TurnStatus.CANCELLED
+
+
+def test_cli_change_runs_plan_diff_verification_loop(workspace: Path, capsys) -> None:
+    model = ScriptedModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "path": "hello.txt",
+                            "mode": "replace",
+                            "old_string": "world",
+                            "new_string": "changed",
+                        },
+                        "id": "change-1",
+                    }
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+    code = main(
+        [
+            "change",
+            "change hello",
+            "--cwd",
+            str(workspace),
+            "--allow-file",
+            "hello.txt",
+            "--verify-command",
+            f"{sys.executable} -c print(1)",
+            "--max-repairs",
+            "0",
+            "--non-interactive",
+        ],
+        model=model,
+        approval_handler=AllowAll(),
+    )
+    assert code == 0
+    output = capsys.readouterr().out
+    assert '"passed": true' in output
+    assert "hello.txt" in output
+    assert (workspace / "hello.txt").read_text(encoding="utf-8") == "hello\nchanged\n"

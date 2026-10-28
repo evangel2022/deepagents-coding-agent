@@ -27,7 +27,16 @@ def test_task_a_locates_cli_to_agent_creation_chain() -> None:
     service = _service()
     entry = service.search_code("dca.cli.main:main", max_results=5)
     assert any(hit.path == "pyproject.toml" for hit in entry.hits)
-    main = service.read_slice("src/dca/cli/main.py", start_line=140, end_line=180)
+    main_hit = next(
+        hit
+        for hit in service.search_code("def main", max_results=20).hits
+        if hit.path == "src/dca/cli/main.py"
+    )
+    main = service.read_slice(
+        "src/dca/cli/main.py",
+        start_line=max(1, main_hit.line - 5),
+        end_line=main_hit.line + 45,
+    )
     assert "def main" in main["content"]
     assert "_cmd_run" in main["content"]
     manager = service.search_code("TaskSessionManager", max_results=20)

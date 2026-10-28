@@ -31,6 +31,8 @@ class TestCommand:
 class Policy:
     allow_commands: tuple[tuple[str, ...], ...] = ()
     test_commands: dict[str, TestCommand] = field(default_factory=dict)
+    allow_shell: bool = False
+    allow_network: bool = False
     source: Path | None = None
 
     @classmethod
@@ -46,7 +48,12 @@ class Policy:
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any], *, source: Path | None = None) -> Policy:
-        allow = _parse_allow_commands(data.get("exec", {}).get("allow_commands", []))
+        exec_section = data.get("exec", {})
+        if not isinstance(exec_section, dict):
+            raise PolicyError("[exec] 必须是表")
+        allow = _parse_allow_commands(exec_section.get("allow_commands", []))
+        allow_shell = _parse_bool(exec_section.get("allow_shell", False), "exec.allow_shell")
+        allow_network = _parse_bool(exec_section.get("allow_network", False), "exec.allow_network")
         tests: dict[str, TestCommand] = {}
         commands = data.get("test", {}).get("commands", {})
         if not isinstance(commands, dict):
@@ -66,7 +73,13 @@ class Policy:
             tests[str(command_id)] = TestCommand(
                 command_id=str(command_id), argv=tuple(argv), timeout_s=float(timeout)
             )
-        return cls(allow_commands=allow, test_commands=tests, source=source)
+        return cls(
+            allow_commands=allow,
+            test_commands=tests,
+            allow_shell=allow_shell,
+            allow_network=allow_network,
+            source=source,
+        )
 
     def test_command(self, command_id: str) -> TestCommand | None:
         return self.test_commands.get(command_id)
@@ -82,6 +95,12 @@ class Policy:
             if _same_executable(argv[0], prefix[0]) and tuple(argv[1 : len(prefix)]) == prefix[1:]:
                 return True
         return False
+
+
+def _parse_bool(raw: Any, label: str) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    raise PolicyError(f"{label} 必须是布尔值")
 
 
 def _parse_allow_commands(raw: Any) -> tuple[tuple[str, ...], ...]:

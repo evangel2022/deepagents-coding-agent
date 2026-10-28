@@ -218,12 +218,19 @@ class WorkspaceService:
             return "git_metadata"
         if ".dca" in lowered:
             return "dca_state"
+        if any(part in {".ssh", ".aws", ".azure", ".gcloud", ".kube"} for part in lowered):
+            return "credential_directory"
+        if any(
+            part in {".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "secrets"}
+            for part in lowered
+        ):
+            return "credential_file"
         for part in lowered:
             if (
                 part == ".env"
                 or part.startswith(".env.")
-                or part.endswith((".pem", ".key"))
-                or part.startswith("id_rsa")
+                or part.endswith((".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"))
+                or part.startswith(("id_rsa", "id_ed25519"))
             ):
                 return "credential_file"
         return None

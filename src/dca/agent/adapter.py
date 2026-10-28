@@ -8,13 +8,14 @@ DeepAgents 0.7.32 keeps built-in filesystem tools dispatchable in the tool node
 even when ``HarnessProfile.excluded_tools`` hides them from the model.  Hiding
 is therefore not a security boundary.  This adapter additionally replaces the
 ``FilesystemMiddleware`` with one that exposes no built-in tools, and then
-verifies the compiled tool node contains exactly our five tools.  If that
+verifies the compiled tool node contains exactly our six tools.  If that
 invariant fails, the agent refuses to build (fail closed).
 """
 
 from __future__ import annotations
 
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,7 +27,13 @@ from deepagents import (
 )
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphRecursionError
@@ -221,6 +228,34 @@ class AgentAdapter:
                     detail={"tool": name, "expected": type(expected_tool).__name__},
                 )
 
+    def _stream_run(
+        self,
+        model_input: dict[str, Any],
+        *,
+        config: dict[str, Any],
+        cancel_token: CancelToken,
+        assistant_delta: Callable[[str], None],
+    ) -> dict[str, Any]:
+        result: dict[str, Any] | None = None
+        for mode, payload in self._graph.stream(
+            model_input,
+            config=config,
+            stream_mode=["messages", "values"],
+        ):
+            if cancel_token.is_set():
+                raise CancelledError(f"任务已取消（{cancel_token.reason}）")
+            if mode == "messages":
+                message, _metadata = payload
+                if isinstance(message, AIMessageChunk):
+                    content = message.content
+                    if isinstance(content, str) and content:
+                        assistant_delta(content)
+            elif mode == "values" and isinstance(payload, dict):
+                result = payload
+        if result is None:
+            raise AgentError("模型流式执行未返回最终状态", retriable=False)
+        return result
+
     def run(
         self,
         task: str,
@@ -231,6 +266,7 @@ class AgentAdapter:
         thread_id: str | None = None,
         resume: bool = False,
         allow_tool_node: bool = False,
+        assistant_delta: Callable[[str], None] | None = None,
     ) -> AgentRunResult:
         if cancel_token.is_set():
             raise CancelledError("任务开始前已取消")
@@ -266,10 +302,18 @@ class AgentAdapter:
                     }
                 resumed = True
             else:
-                result = self._graph.invoke(
-                    {"messages": [HumanMessage(content=task)]},
-                    config=config,
-                )
+                if assistant_delta is not None:
+                    result = self._stream_run(
+                        {"messages": [HumanMessage(content=task)]},
+                        config=config,
+                        cancel_token=cancel_token,
+                        assistant_delta=assistant_delta,
+                    )
+                else:
+                    result = self._graph.invoke(
+                        {"messages": [HumanMessage(content=task)]},
+                        config=config,
+                    )
         except UnsafeResumeError:
             raise
         except GraphRecursionError as exc:
@@ -277,6 +321,8 @@ class AgentAdapter:
                 f"达到最大步数限制（max_steps={max_steps}）",
                 detail={"session_id": session_id},
             ) from exc
+        except CancelledError:
+            raise
         except KeyboardInterrupt:
             raise
         except Exception as exc:  # noqa: BLE001 - map every framework/model failure

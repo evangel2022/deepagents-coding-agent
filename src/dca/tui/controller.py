@@ -1,0 +1,289 @@
+"""TUI controller: owns session state and calls the existing workflow kernel.
+
+This layer deliberately does not duplicate planning, tool execution, approval,
+or verification.  It only creates the same ``CodeChangeWorkflow`` used by the
+one-shot CLI and adapts its progress/events for the terminal UI.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from langchain_core.language_models import BaseChatModel
+
+from dca.config import DEFAULT_MAX_STEPS, DEFAULT_SESSION_TIMEOUT_S
+from dca.errors import DcaError, UsageError
+from dca.model_config import ModelConfigError, ModelConfigService
+from dca.services.permission import ApprovalHandler
+from dca.services.policy import Policy, PolicyError
+from dca.services.workspace import WorkspaceService
+from dca.session import SessionConfig, SessionService
+from dca.tui.events import TuiEvent, TuiEventKind, TuiEventSink
+from dca.workflow import (
+    CodeChangeWorkflow,
+    DiffReviewer,
+    ExecutionReport,
+    ReviewResult,
+    SessionAgentRunner,
+    WorkflowOptions,
+)
+
+
+@dataclass(frozen=True)
+class TuiSnapshot:
+    workspace: str
+    session_id: str
+    model: str
+    state: str
+    permission: str
+    busy: bool
+
+
+class TuiController:
+    def __init__(
+        self,
+        workspace: WorkspaceService,
+        model: str | BaseChatModel | None,
+        *,
+        read_only: bool = False,
+        allowed_files: Sequence[str] = (),
+        max_repairs: int = 1,
+        max_steps: int = DEFAULT_MAX_STEPS,
+        session_timeout_s: float = DEFAULT_SESSION_TIMEOUT_S,
+        approval_timeout_s: float = 600.0,
+        model_config: ModelConfigService | None = None,
+        active_profile: str = "",
+        startup_note: str = "",
+    ) -> None:
+        self.workspace = workspace
+        self.model = model
+        self.model_config = model_config
+        self.active_profile = active_profile
+        self.startup_note = startup_note
+        self._model_display: str | None = None
+        if model_config is not None and active_profile:
+            try:
+                profile = model_config.get_profile(active_profile)
+            except ModelConfigError:
+                pass
+            else:
+                self._model_display = f"{profile.provider}:{profile.model_name}"
+        self.read_only = read_only
+        self.allowed_files = tuple(allowed_files)
+        self.max_repairs = max_repairs
+        self.max_steps = max_steps
+        self.session_timeout_s = session_timeout_s
+        self.approval_timeout_s = approval_timeout_s
+        self.lifecycle = SessionService(workspace.root)
+        self.last_report: ExecutionReport | None = None
+        self.last_review: ReviewResult | None = None
+        self._busy = False
+        self._state = "idle"
+        self._event_handler: Callable[[TuiEvent], None] | None = None
+        self._approval_handler: ApprovalHandler | None = None
+        self.events = TuiEventSink(self._dispatch)
+
+    def set_event_handler(self, handler: Callable[[TuiEvent], None]) -> None:
+        self._event_handler = handler
+
+    def set_approval_handler(self, handler: ApprovalHandler) -> None:
+        self._approval_handler = handler
+
+    def _dispatch(self, event: TuiEvent) -> None:
+        if self._event_handler is not None:
+            self._event_handler(event)
+
+    def set_model(self, model: str) -> None:
+        if self._busy:
+            raise UsageError("任务执行中不能切换模型", error_type="busy")
+        self.model = model.strip() or None
+        self._model_display = None
+        self.active_profile = ""
+        self._state = "idle"
+        self._dispatch(TuiEvent(TuiEventKind.STATUS, "model updated"))
+
+    def apply_profile(self, name: str) -> None:
+        """Create and activate a real model instance from a persisted profile.
+
+        The old model stays in place if construction fails.
+        """
+        if self._busy:
+            raise UsageError("任务执行中不能切换模型", error_type="busy")
+        if self.model_config is None:
+            raise ModelConfigError("模型配置服务不可用", error_type="model_config_unavailable")
+        model = self.model_config.create_model(name)
+        profile = self.model_config.get_profile(name)
+        self.model = model
+        self.active_profile = name
+        self._model_display = f"{profile.provider}:{profile.model_name}"
+        self._state = "idle"
+        self._dispatch(TuiEvent(TuiEventKind.STATUS, f"active profile: {name}"))
+
+    def settings_snapshot(self) -> dict[str, object]:
+        if self.model_config is None:
+            return {"active_profile": "", "profiles": {}, "config_path": ""}
+        return self.model_config.snapshot()
+
+    def test_connection(self, profile_name: str | None = None) -> dict[str, object]:
+        if self.model_config is None:
+            raise ModelConfigError("模型配置服务不可用", error_type="model_config_unavailable")
+        return self.model_config.test_connection(profile_name or self.active_profile or None)
+
+    @property
+    def model_label(self) -> str:
+        if self._model_display:
+            return self._model_display
+        value = self.model
+        if value is None:
+            return "unconfigured"
+        if isinstance(value, str):
+            return value
+        return f"{type(value).__name__} (test/runtime object)"
+
+    @property
+    def session_id(self) -> str:
+        return self.events.session_id or "-"
+
+    @property
+    def turn_id(self) -> str:
+        return self.events.turn_id or "-"
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+
+    def snapshot(self) -> TuiSnapshot:
+        permission = "L1 strict-approval"
+        if self.read_only:
+            permission += " / read-only"
+        return TuiSnapshot(
+            workspace=str(self.workspace.root),
+            session_id=self.session_id,
+            model=self.model_label,
+            state=self._state,
+            permission=permission,
+            busy=self._busy,
+        )
+
+    def permissions(self) -> str:
+        lines = [
+            f"workspace={self.workspace.root}",
+            "security_level=L1 strict-approval",
+            "file_writes=ASK via PermissionService",
+            "commands=ASK unless exact allowlist",
+            "approval_timeout_s=" + str(self.approval_timeout_s),
+        ]
+        lines.append("read_only=" + str(self.read_only).lower())
+        try:
+            policy = Policy.load(self.workspace.root)
+        except PolicyError as exc:
+            lines.append(f"policy_error={exc}")
+            return "\n".join(lines)
+        lines.append(f"allow_commands={len(policy.allow_commands)}")
+        lines.append("allow_shell=" + str(policy.allow_shell).lower())
+        lines.append("allow_network=" + str(policy.allow_network).lower())
+        return "\n".join(lines)
+
+    def run_task(self, task: str) -> ExecutionReport:
+        if not task.strip():
+            raise UsageError("task 不能为空", error_type="empty_task")
+        if self.model is None:
+            raise UsageError(
+                "模型未配置；使用 /model <provider:model> 或启动时 --model",
+                error_type="missing_model",
+            )
+        self._busy = True
+        self._state = "starting"
+        self.last_report = None
+        self.last_review = None
+        self.events.last_diffs.clear()
+        self.events.turn_id = ""
+        self.events.session_id = ""
+        base = SessionConfig(
+            task=task,
+            workspace_root=self.workspace.root,
+            model=self.model,
+            max_steps=self.max_steps,
+            session_timeout_s=self.session_timeout_s,
+            approval_timeout_s=self.approval_timeout_s,
+            read_only=self.read_only,
+            interactive=True,
+            approval_handler=self._approval_handler,
+            event_subscriber=self.events.on_dca_event,
+            assistant_delta=self.events.on_assistant_delta,
+            lifecycle=self.lifecycle,
+        )
+        try:
+            workflow = CodeChangeWorkflow(
+                self.workspace,
+                SessionAgentRunner(base),
+                progress=self.events.on_workflow_progress,
+            )
+            report = workflow.run(
+                task,
+                WorkflowOptions(
+                    allowed_files=self.allowed_files,
+                    max_repairs=self.max_repairs,
+                ),
+            )
+            self.last_report = report
+            self._state = report.status.value
+            return report
+        except Exception as exc:
+            self._state = "error"
+            raise exc
+        finally:
+            self._busy = False
+
+    def cancel(self) -> bool:
+        turn_id = self.events.turn_id
+        if not turn_id:
+            return False
+        try:
+            self.lifecycle.request_cancel(turn_id, reason="tui_user")
+        except DcaError:
+            return False
+        self._state = "cancelling"
+        return True
+
+    def review_last(self) -> ReviewResult | None:
+        if self.last_report is None:
+            return None
+        if self.last_report.changes is None or self.last_report.plan is None:
+            return None
+        self.last_review = DiffReviewer().review(self.last_report.changes, self.last_report.plan)
+        return self.last_review
+
+    def diff_text(self) -> str:
+        if not self.events.last_diffs:
+            return "No Diff recorded in this TUI session."
+        chunks = []
+        for item in self.events.last_diffs:
+            chunks.append(f"--- {item['path']} ---\n{item['diff']}")
+        return "\n\n".join(chunks)
+
+    def status_text(self) -> str:
+        snapshot = self.snapshot()
+        lines = [
+            f"workspace: {snapshot.workspace}",
+            f"session: {snapshot.session_id}",
+            f"turn: {self.turn_id}",
+            f"model: {snapshot.model}",
+            f"state: {snapshot.state}",
+            f"permission: {snapshot.permission}",
+        ]
+        if self.last_report is not None:
+            lines.append(f"last_report: {self.last_report.status.value}")
+            lines.append(f"last_passed: {str(self.last_report.passed).lower()}")
+        return "\n".join(lines)
+
+
+__all__ = ["TuiController", "TuiSnapshot"]

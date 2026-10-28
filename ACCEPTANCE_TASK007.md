@@ -229,10 +229,10 @@ AGENTS.md                              (项目指令)
 
 ```text
 uv run python -m pytest -q
-165 passed, 0 skipped, exit 0
+236 passed, 0 skipped, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-165 passed, exit 0
+236 passed, exit 0
 uv run python -m coverage report --format=total
 86
 
@@ -241,7 +241,7 @@ exit 0
 uv run ruff check src tests evals
 exit 0
 uv run mypy src
-Success: no issues found in 39 source files
+Success: no issues found in 50 source files
 
 uv run python evals/run_codebase_eval.py
 10 个任务；目标文件命中率 1.0；证据召回率 1.0；

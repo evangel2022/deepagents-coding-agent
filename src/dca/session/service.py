@@ -21,6 +21,12 @@ from dca.services.policy import Policy
 from dca.services.workspace import WorkspaceService
 
 
+def open_workspace(root: str | Path) -> WorkspaceService:
+    """Session-layer factory so the CLI does not import services.workspace."""
+
+    return WorkspaceService(root)
+
+
 @dataclass(frozen=True)
 class LoadedSession:
     session: SessionRecord

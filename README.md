@@ -34,8 +34,11 @@
 
 - 文件工具的路径边界（工作区内、拒绝受保护路径、拒绝符号链接/junction 越界）；
 - 命令审批 / 命令白名单；
+- shell 解释器与明显网络客户端的风险门（默认强制审批，`allow_shell`/`allow_network` 默认 false）；
+- 被拒绝执行的本会话拒绝指纹（不能换 `run_tests` 路径重试同一 argv/cwd）；
 - 命令超时、取消与 best-effort 进程树终止；
-- 环境变量白名单；
+- 环境变量白名单，拒绝凭据类 `env_extra` 名称；
+- `requires_isolation` 无后端时 fail-closed；
 - JSONL 审计与密钥打码。
 
 **不能**声称：
@@ -121,6 +124,16 @@ dca run [task ...] [--task-file PATH] [--cwd DIR] [--model MODEL]
         [--test-timeout SECONDS] [--read-only] [--non-interactive] [--quiet]
         [--request-id ID]
 
+dca change [task ...] [--task-file PATH] [--cwd DIR] [--model MODEL]
+           [--allow-file PATH ...] [--verify-command ARGV ...]
+           [--max-repairs 0..3] [--human-approved]
+           [--timeout SECONDS] [--approval-timeout SECONDS]
+           [--non-interactive] [--quiet]
+
+dca tui [--cwd DIR] [--model MODEL] [--allow-file PATH ...]
+        [--max-repairs 0..3] [--read-only]
+        [--max-steps N] [--timeout SECONDS] [--approval-timeout SECONDS]
+
 dca session list [--cwd DIR]
 dca session show SESSION_ID [--cwd DIR]
 dca session recover SESSION_ID [--cwd DIR]
@@ -136,6 +149,12 @@ dca doctor [--cwd DIR] [--model MODEL]
 | `--cwd` | 工作区根目录；必须是已存在的目录 |
 | `--model` / `DCA_MODEL` | 必填的模型标识 |
 | `--request-id` | 幂等请求 ID；同 ID 已完成 Turn 不会被重复执行 |
+| `dca change` | 计划、范围控制、实际 Diff 审查、真实验证、最多 3 次修复、结构化报告 |
+| `dca tui` | Textual 交互式 TUI：聊天、状态、审批、Diff、斜杠命令、取消 |
+| `--allow-file` | `change` 的允许修改文件；可重复；不传由 Context Builder 规划 |
+| `--verify-command` | `change` 的显式验证命令；可重复；不传只发现 Python pytest |
+| `--max-repairs` | `change` 最多自动修复尝试轮数，0..3 |
+| `--human-approved` | 明确确认高风险计划；没有它时高风险计划不运行 Agent |
 | `dca session list/show` | 查询持久化 Session/Turn/Approval/checkpoint |
 | `dca session recover` | 把 active Turn 标为 `interrupted`，不自动运行 |
 | `dca resume` | 仅恢复 `interrupted` + 有效 checkpoint |
@@ -164,7 +183,9 @@ dca doctor [--cwd DIR] [--model MODEL]
 - `a` = 本会话同工具 + 同 `args_hash` 自动允许（缓存在 Permission 内，模型不可访问）；
 - `--non-interactive`、stdin 非 TTY、审批通道异常、超时、Ctrl-C 都**拒绝**；
 - 审批事件记录 `approval.requested` / `approval.resolved`；
-- 审批参数在执行前重新计算 `args_hash`，不一致会 `approval.mismatch` 并拒绝。
+- 审批参数在执行前重新计算 `args_hash`，不一致会 `approval.mismatch` 并拒绝；
+- shell 解释器/明显网络客户端默认不能靠 allowlist 自动放行，`Policy.allow_shell`/
+  `allow_network` 默认 false；被拒绝的同一执行操作会留下本会话拒绝指纹。
 
 ### 5.2 进度与结果
 
@@ -194,6 +215,61 @@ dca doctor [--cwd DIR] [--model MODEL]
 详见 [adr/002-session-persistence.md](adr/002-session-persistence.md)、
 [specs/session-turn-lifecycle.md](specs/session-turn-lifecycle.md)、
 [specs/recovery-and-cancellation.md](specs/recovery-and-cancellation.md)。
+
+### 5.4 `dca change`：修改与验证闭环
+
+`dca change` 在现有 Session/Agent 之上执行：
+
+1. 只读计划：目标、约束、候选文件、证据、风险、测试、审批；
+2. 基线：Git status + 文件哈希 + dirty paths；
+3. 受控修改：`edit_file` 只能写 `--allow-file`/计划内文件；脏目标不覆盖；
+4. 独立 Diff 审查：范围外、删除、秘密、`shell=True`、`eval/exec` 等阻断；
+5. 真实验证：显式 argv、exit code、stdout/stderr 摘要、实测耗时；
+6. 有限修复：最多 3 次，重复无进展/无文件变化停止；
+7. `ExecutionReport`：计划、变更、Diff、审查、验证、修复、未执行项、风险。
+
+没有验证命令、没有实际变更、验证未执行、范围异常或 agent 失败时，`passed=false`。
+CLI 还向 stderr 输出 `[workflow] planning/planned/modifying/reviewing/verifying/repairing/completed|failed|cancelled|waiting_approval` 阶段；`--quiet` 可关闭。
+详见 [docs/CODE_CHANGE_WORKFLOW.md](docs/CODE_CHANGE_WORKFLOW.md) 与
+[specs/code-change-workflow.md](specs/code-change-workflow.md)。
+
+### 5.5 `dca tui`：交互式终端
+
+```powershell
+.\.venv\Scripts\dca.exe tui --cwd . --model openai:deepseek-chat
+```
+
+布局：
+
+- 主聊天记录（RichLog，Markdown/长文本/Diff 摘要）；
+- 多行 Composer：Enter 提交，Shift+Enter/Ctrl+J 换行；
+- 真实执行状态栏：工作区、Session、模型、L1 权限、当前阶段；
+- 审批 Modal：Allow/Always/Deny，真实调用现有 `PermissionService`；
+- `/diff` Modal：只读显示实际 unified diff；
+- `/settings`：持久化模型设置（provider、Base URL、模型、key、参数、timeout）；
+- `/help`、`/status`、`/clear`、`/model`、`/model test`、`/review`、`/permissions`、`/cancel`、`/quit`。
+
+`Ctrl+C` 执行中向真实 Session 发送取消请求；空闲时不会退出。`Ctrl+Q` / `/quit`
+在 busy 时拒绝退出。完整说明见 [docs/TUI.md](docs/TUI.md)。
+
+**流式边界**：工具/状态事件实时刷新；TUI 传入回调时通过 LangGraph message stream
+接收 provider 的 `AIMessageChunk` 增量，非流式 provider 在 `session.completed`
+显示最终文本。真实 provider token 流尚未验证，不伪装成已证明。
+
+### 5.6 模型设置与凭据
+
+`/settings` 打开持久化模型设置：
+
+- 普通配置：`%APPDATA%\dca\config.json`；
+- API key：Windows Credential Manager，普通配置只保存 `credential_ref`；
+- 支持多个 profile；启动优先级 `--model` > persisted active > `DCA_MODEL`；
+- 保存后创建真实模型实例，失败保留旧模型；busy 时拒绝切换；
+- `/model test` 发起真实网络连接测试；
+- 旧明文 `api_key` 配置会被拒绝读取，提示手动迁移。
+
+详见 [docs/MODEL_CONFIG.md](docs/MODEL_CONFIG.md)。
+
+
 
 ---
 
@@ -240,18 +316,23 @@ timeout_s = 600
 第一轮三项闭环的验收证据见 [ACCEPTANCE.md](ACCEPTANCE.md)（执行闭环、权限闭环、可追溯性）。
 任务 006 的 Session/Turn、恢复与取消验收见
 [ACCEPTANCE_TASK006.md](ACCEPTANCE_TASK006.md)；任务 007 的 A/B/C 代码库能力见
-[ACCEPTANCE_TASK007.md](ACCEPTANCE_TASK007.md)。
+[ACCEPTANCE_TASK007.md](ACCEPTANCE_TASK007.md)；任务 008 的修改/验证闭环见
+[ACCEPTANCE_TASK008.md](ACCEPTANCE_TASK008.md)；任务 009 的执行安全/限制见
+[ACCEPTANCE_TASK009.md](ACCEPTANCE_TASK009.md)；Task 010 CLI 端到端验收见
+[ACCEPTANCE_TASK010.md](ACCEPTANCE_TASK010.md)；Task 011 TUI 验收见
+[ACCEPTANCE_TASK011.md](ACCEPTANCE_TASK011.md)；Task 012 模型配置验收见
+[ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)。
 
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 165 passed, exit 0
+# 236 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
-# TOTAL 86%；permission 96%，workspace 87%，execution 82%
+# TOTAL 86%；permission 97%，workspace 87%，execution 84%
 
 uv run ruff format --check src tests
 # exit 0
@@ -260,7 +341,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 39 source files
+# Success: no issues found in 57 source files
 ```
 
 覆盖的验收场景：
@@ -276,9 +357,16 @@ uv run mypy src
 | 未批准命令不执行 | `tests/integration/test_session.py` |
 | 命令超时/取消/失败退出码 | `tests/unit/test_execution.py` |
 | 环境变量白名单 | `tests/unit/test_execution.py` |
+| Shell/网络风险门、拒绝指纹、凭据 env/路径 | `tests/unit/test_permission.py` |
+| `requires_isolation` fail-closed | `tests/unit/test_execution.py::test_requires_isolation_fails_closed` |
+| 敏感路径与 Windows 变体 | `tests/unit/test_workspace.py`、`test_workspace_edges.py` |
 | 测试摘要（pytest） | `tests/integration/test_session.py` |
 | 代码库地图/检索/上下文 | `tests/unit/test_codebase_*.py`、`tests/unit/test_context_builder.py` |
 | A/B/C 能力回归 | `tests/unit/test_codebase_developer_tasks.py` |
+| 代码修改/验证闭环 | `tests/unit/test_workflow.py`、`tests/e2e/test_cli.py` |
+| Task 010 CLI 端到端验收 | `tests/e2e/test_task010_acceptance.py`、`test_task010_failures.py` |
+| Task 011 TUI | `tests/unit/test_tui.py`、`tests/unit/test_tui_events.py` |
+| Task 012 模型配置 | `tests/unit/test_model_config.py`、`tests/e2e/test_task012_settings_flow.py` |
 | 代码库检索评测（10 任务） | `evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json` |
 | 审计打码/完整 Diff 不入日志 | `tests/unit/test_events.py`、`test_session.py` |
 | Shell 越权边界（证明无 OS 隔离） | `tests/unit/test_execution.py::test_shell_is_not_an_os_sandbox` |
@@ -313,9 +401,11 @@ uv run mypy src
 src/dca/
 ├── __main__.py              # python -m dca
 ├── cli/                     # 参数、渲染、终端审批
+├── tui/                     # Textual App、Controller、审批 Modal、Diff
 ├── session/                 # 生命周期、状态、终态事件
 ├── agent/                   # DeepAgents 适配、工具节点校验
 ├── tools/                   # 6 个工具 + codebase 索引/搜索/上下文
+├── workflow/                # 计划、ChangeSet、Diff 审查、验证、修复、报告
 ├── services/
 │   ├── workspace.py         # 路径边界、读、原子写、搜索、Diff
 │   ├── execution.py         # argv 进程、超时、取消、Job Object/taskkill
@@ -343,6 +433,8 @@ src/dca/
 - 文件读取（行号、截断、二进制检测、编码降级）；
 - search：list / glob / grep；
 - 代码库地图、文本/正则检索、文本符号/调用点、上下文组装与预算；
+- 代码修改工作流：只读计划、ChangeSet 范围、脏文件保护、实际 Diff 审查、
+  真实验证、最多 3 次修复、结构化验收报告；
 - `codebase` 工具：map/search/file/tests/context/symbols，带路径/行号/来源/stale；
 - 命令执行：argv-only、cwd 边界、超时、取消、输出截断、环境白名单、Job Object/taskkill；
 - 审批：允许/拒绝/超时/取消/通道异常/参数篡改；
@@ -351,20 +443,22 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 165 个测试、覆盖率 86%。
+- 236 个测试、覆盖率 86%。
 
 ### 未实现（明确边界）
 
 | 项 | 现状/原因 |
 |---|---|
 | LangGraph guard 节点 / `interrupt()` | 未使用；同步审批已在 Tool Layer 收口 |
+| workflow 级断点续跑 | 未实现；只有 Session/Turn checkpoint/resume，不自动重放外部测试命令 |
 | 终态 Turn 重跑 | 不支持；必须创建新 Turn |
 | 跨进程即时 SIGKILL | `dca cancel` 只写标记，进程内 watcher 轮询 |
 | OS 级进程存活探测 | 未实现；`runner_pid` 不是安全证明 |
 | L0 安全等级 | 未实现；只接受 L1 |
-| OS 文件/网络隔离 | 未实现，且文档/UI 明确声明 |
+| OS 文件/网络隔离 | 未实现，且文档/UI 明确声明；`requires_isolation` 无后端时 fail-closed |
+| MCP / 自定义工具权限元数据 | 未接入 MCP；未来新增工具必须走同一 Permission |
 | `apply_patch` / 删除工具 | 未实现；只有 `edit_file` |
-| 流式 token 输出 | 未实现；进度是工具/会话事件级 |
+| 流式 token 输出 | 条件实现：TUI 通过 LangGraph message stream 接收 `AIMessageChunk`；真实 provider 未验证 |
 | 模型请求自动重试 | 未实现 |
 | 多 Agent / 子 Agent | 未实现；GP subagent 被禁用 |
 | 审批中的完整 Diff 预览 | 未实现；显示路径/模式/长度，执行后显示 Diff |
@@ -389,7 +483,9 @@ src/dca/
 10. **持久化文件包含敏感内容**：`state.db` 有任务文本/审批摘要，checkpoint 可能包含模型消息；它们位于 `.dca`，应按敏感数据保护目录权限。
 11. **checkpoint 版本严格**：升级 `langgraph-checkpoint` / `langgraph-checkpoint-sqlite` 后旧 Turn 可能拒绝恢复；需要迁移或新建 Session。
 12. **崩溃窗口**：进程在工具完成后、事件/终态落盘前被杀时，只能恢复诊断信息；不会自动重放不确定的外部副作用。
-13. **README/文档与代码同步**：本 README 描述的是当前 0.2.0 内核；未实现项不会伪装成已实现。
+14. **shell/network 风险门是启发式**：只有直接可执行名会被识别；`python -c`/脚本/未知客户端可绕过分类，仍依赖审批。
+15. **拒绝指纹只在当前进程内**：重启 Session 后不会保留；不跨进程/持久化，不能替代服务端审批策略。
+16. **README/文档与代码同步**：本 README 描述的是当前 0.2.0 内核；未实现项不会伪装成已实现。
 
 ---
 
@@ -399,9 +495,14 @@ src/dca/
 - 测试策略、fake model、验收与结果记录：`TESTING.md`
 - 模块边界与 R1–R6：`ARCHITECTURE.md`
 - 安全等级、审批、路径/命令边界：`SECURITY.md`
+- 执行安全、威胁模型与隔离限制：`specs/security-execution.md`
 - 执行闭环与工具契约：`specs/agent-execution-loop.md`、`specs/workspace-and-tools.md`
 - 代码库地图/检索/上下文：`docs/CODEBASE-UNDERSTANDING.md`、
   `specs/codebase-indexing.md`、`specs/code-search.md`、`specs/context-builder.md`
+- 代码修改/验证工作流：`docs/CODE_CHANGE_WORKFLOW.md`、
+  `specs/code-change-workflow.md`
+- 交互式 TUI：`docs/TUI.md`
+- 模型配置与 Windows 凭据：`docs/MODEL_CONFIG.md`
 - 评测：`evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json`
 
 本仓库当前是 Git 仓库；工作区的未提交改动需按 PR 流程评审。所有生成文件均在

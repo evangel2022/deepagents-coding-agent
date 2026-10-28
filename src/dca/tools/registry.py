@@ -31,6 +31,7 @@ from dca.services.execution import CommandSpec, ExecResult, ExecutionService
 from dca.services.permission import Decision, PermissionService
 from dca.services.workspace import WorkspaceService
 from dca.tools.codebase import CodebaseService
+from dca.tools.scope import WriteScope
 
 _DEFAULT_READ_BYTES = 256 * 1024
 _MAX_READ_BYTES = 1024 * 1024
@@ -52,6 +53,7 @@ class ToolContext:
     turn_id: str = "turn-1"
     command_timeout_s: float = DEFAULT_COMMAND_TIMEOUT_S
     test_timeout_s: float = DEFAULT_TEST_TIMEOUT_S
+    write_scope: WriteScope | None = None
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,8 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         start = _start(ctx, "edit_file", call_id, args)
         try:
             resolved = ctx.workspace.resolve(path)
+            if ctx.write_scope is not None:
+                ctx.write_scope.assert_write_allowed(resolved.relative)
             permission = ctx.permission.evaluate(
                 "edit_file",
                 args,

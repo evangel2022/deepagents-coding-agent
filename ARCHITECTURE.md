@@ -1,19 +1,21 @@
 # ARCHITECTURE · 总体架构与模块边界
 
-- 版本：v1.2（设计基线 + **已实现最小内核与生命周期持久化**，2026-10-28）
+- 版本：v1.3（设计基线 + **已实现最小内核、生命周期持久化与代码修改闭环**，2026-10-28）
 - 适用对象：实现者、评审者、后续 ADR 作者
 - 关联：`README.md`、`adr/001-engine-choice.md`（引擎选型）、`adr/002-session-persistence.md`、
   `SECURITY.md`（安全策略）、`specs/agent-execution-loop.md`（执行闭环）、
-  `specs/session-turn-lifecycle.md`、`specs/recovery-and-cancellation.md`
+  `specs/session-turn-lifecycle.md`、`specs/recovery-and-cancellation.md`、
+  `specs/code-change-workflow.md`、`docs/CODE_CHANGE_WORKFLOW.md`、
+  `specs/security-execution.md`、`docs/TUI.md`、`docs/MODEL_CONFIG.md`
 
 ---
 
 ## 0. 实现状态与有意偏离（2026-10-28）
 
-**已实现**：CLI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
+**已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复。测试 165 passed，覆盖率 86%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 236 passed，覆盖率 86%。
 
 与本文设计基线的差异：
 
@@ -25,9 +27,10 @@ Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite ch
 | 进程树 | Job Object | Job Object + `taskkill /T /F` 降级 | Windows 实测；仍为 best-effort |
 | CLI → services | R6 禁止 | CLI 只调用 Session/Diagnostics | 保持 R6；`doctor` 通过 Diagnostics 服务 |
 | 搜索工具 | 工具层之一 | `search` 三合一（list/glob/grep）+ `codebase` 受控检索 | 按规格实现 |
+| 修改闭环 | 未明确 | `CodeChangeWorkflow` 编排 Session/Tool/验证；不新建 LangGraph 状态机 | 复用现有执行路径 |
 | `read_file` 越界 | 设计中 `ASK` | **直接 DENY** | 任务要求“拒绝未授权访问”；更严格 |
 | 审批 Diff 预览 | 审批时显示 Diff | 执行后显示完整 Diff；审批显示路径/模式/长度 | 首版简化；列为未实现 |
-| 模型流式 | `stream_events` | `invoke` + 工具/会话事件 | 进度可见，但无逐 token |
+| 模型流式 | `stream_events` | `graph.stream(..., stream_mode=["messages","values"])` 用于 TUI 的 `assistant_delta`；非流式 provider 回退到完整消息。真实 provider token 流未验证 |
 
 ---
 
@@ -268,16 +271,58 @@ class ExecutionService(Protocol):
 代码：`src/dca/tools/codebase/`。规格见 `specs/codebase-indexing.md`、
 `specs/code-search.md`、`specs/context-builder.md`。
 
+### 3.11 Code Change Workflow（Session 之上的编排层）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | 只读计划、基线/范围/脏文件保护、Diff 审查、真实验证、有限修复、结构化报告 |
+| **不负责** | 不替代 Tool Permission；不实现第二套 LangGraph；不自动 stash/reset/commit；不执行未批准高风险修复 |
+| **接口边界** | 上游 CLI；调用 TaskSessionManager/AgentRunner、WorkspaceService、ExecutionService、CodebaseService |
+| **依赖方向** | CLI → Workflow → Session；Workflow → Workspace/Execution/Codebase 仅只读/验证用途 |
+| **失败处理** | 没有验证/没有变更/范围异常/审查阻断/agent 失败均 `passed=false`；报告保留未执行项 |
+
+代码：`src/dca/workflow/`；写入守卫协议：`src/dca/tools/scope.py`。
+规格：`specs/code-change-workflow.md`、`docs/CODE_CHANGE_WORKFLOW.md`。
+
+### 3.12 Textual TUI（CLI 层）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | 聊天记录、多行输入、真实阶段状态、审批 Modal、Diff 查看、斜杠命令 |
+| **不负责** | 不复制规划/工具/权限/验证逻辑；不在 UI 事件循环里阻塞模型调用 |
+| **接口边界** | TUI → `TuiController` → `CodeChangeWorkflow` → Session/Tool Layer |
+| **线程** | 模型/工作流在 worker thread；事件通过 `call_from_thread` 回到 UI |
+| **审批** | `TuiApprovalHandler` 把同步 `ApprovalHandler.decide` 桥接到 Textual Modal |
+| **取消** | 从真实 `session.started` 取 turn_id，调用 `SessionService.request_cancel` |
+| **失败** | 真实异常显示到聊天；busy 时 `/quit` 拒绝退出；关闭时取消待审批 |
+
+代码：`src/dca/tui/`；用户文档：`docs/TUI.md`。
+
+### 3.13 Model Config（CLI/TUI 配置层）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | profile 持久化、Windows Credential Manager key、模型参数校验、模型实例创建、连接测试 |
+| **不负责** | 不执行工具、不写工作区、不把 key 写入普通配置或日志 |
+| **配置** | `%APPDATA%\dca\config.json`（仅非秘密字段 + credential_ref） |
+| **凭据** | `advapi32.CredWriteW/CredReadW`，没有明文回退 |
+| **优先级** | 显式 `--model` > 持久化 active profile > `DCA_MODEL` > 未配置 |
+| **切换** | 保存成功且 `build_chat_model` 成功后才切换；旧模型保留在失败路径 |
+| **失败** | 配置损坏/凭据缺失/后端不可用/参数不支持均显式报错 |
+
+代码：`src/dca/model_config.py`、`src/dca/tui/settings.py`；
+文档：`docs/MODEL_CONFIG.md`。
+
 ---
 
 ## 4. 依赖方向（唯一的合法图）
 
 ```
-CLI ──────────► Session ──────────► AgentAdapter ──────────► ToolLayer
-                   │                      │                     │
-                   │                      │        ┌────────────┼─────────────┐
-                   ▼                      ▼        ▼            ▼             ▼
-              Persistence          EventSystem  Permission  Workspace   Execution
+CLI ──────────► Workflow ──────────► Session ──────────► AgentAdapter ──────────► ToolLayer
+                    │                      │                     │
+                    │                      │        ┌────────────┼─────────────┐
+                    ▼                      ▼        ▼            ▼             ▼
+               Codebase/Verify       Persistence  EventSystem  Permission  Workspace/Execution
                    ▲                      ▲           │            │           │
                    │                      │           │            ▼           ▼
               (Recorder) ────────────────┘           │          FS/OS       OS 进程
@@ -294,6 +339,12 @@ CLI ──────────► Session ──────────► 
 | R4 | EventSystem 不被任何模块依赖（只能被发布） | EventSystem 调 Session 取状态 ❌ |
 | R5 | Persistence 不反向调用业务模块 | Persistence 触发“保存后发事件” ❌（应由 Session 发） |
 | R6 | CLI 不直接接触 Workspace/Execution | CLI 自己跑 `git diff` ❌ |
+
+**R1 说明（代码修改工作流）**：`workflow` 是 Session 之上的编排层，只做**只读**
+规划/基线/Diff 收集；它通过 `WorkspaceService` 读取路径/哈希，通过
+`dca.tools.process` 的 Tool Layer 桥执行显式验证命令。真正的写入仍然只能经过
+`edit_file` Tool → Permission → Workspace。Workflow 不直接写文件、不直接调用
+`ExecutionService`（由 `tests/architecture/test_imports.py` 检查）。
 
 ---
 

@@ -10,6 +10,7 @@ honestly, including ``tree_kill_degraded``.
 from __future__ import annotations
 
 import ctypes
+import fnmatch
 import os
 import re
 import subprocess
@@ -47,6 +48,21 @@ _ENV_ALLOWLIST = (
 )
 _ENV_ALLOW_PREFIXES = ("LC_",)
 _PROTECTED_ENV = set(_ENV_ALLOWLIST) | {"DCA_SESSION_ID", "DCA_TURN_ID"}
+_PROTECTED_ENV_PATTERNS = (
+    "*KEY*",
+    "*TOKEN*",
+    "*SECRET*",
+    "*PASSWORD*",
+    "*CREDENTIAL*",
+    "AWS_*",
+    "AZURE_*",
+    "OPENAI_*",
+    "ANTHROPIC_*",
+    "GITHUB_*",
+    "GOOGLE_*",
+    "SSH_*",
+    "KUBE*",
+)
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CREATE_NO_WINDOW = 0x08000000
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -64,6 +80,7 @@ class CommandSpec:
     turn_id: str = ""
     uses_shell: bool = False
     network_policy: str = "unrestricted"
+    requires_isolation: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +126,13 @@ class ExecutionService:
     def run(self, spec: CommandSpec, cancel_token: CancelToken | None = None) -> ExecResult:
         argv = tuple(spec.argv)
         _validate_argv(argv)
+        if spec.requires_isolation:
+            return _error_result(
+                argv,
+                spec,
+                "isolation_unavailable",
+                "当前构建没有可用的操作系统级隔离后端；拒绝退化为无隔离宿主机执行",
+            )
         if spec.timeout_s <= 0 or spec.timeout_s > MAX_COMMAND_TIMEOUT_S:
             return _error_result(
                 argv, spec, "invalid_timeout", f"timeout_s 必须在 0..{MAX_COMMAND_TIMEOUT_S}"
@@ -281,8 +305,11 @@ class ExecutionService:
         for name, value in spec.env_extra.items():
             if not _ENV_NAME_RE.match(name):
                 return f"非法环境变量名: {name}"
-            if name.upper() in _PROTECTED_ENV:
-                return f"不允许覆盖受保护环境变量: {name}"
+            upper = name.upper()
+            if upper in _PROTECTED_ENV or any(
+                fnmatch.fnmatchcase(upper, pattern) for pattern in _PROTECTED_ENV_PATTERNS
+            ):
+                return f"不允许覆盖受保护/凭据类环境变量: {name}"
             env[name] = value
         if spec.session_id:
             env["DCA_SESSION_ID"] = spec.session_id

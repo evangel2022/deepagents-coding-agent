@@ -12,25 +12,28 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 165 passed（0 skipped）
+摘要: 236 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
 退出码: 0
-摘要: TOTAL 86%；permission 96%，workspace 87%，execution 82%，
+摘要: TOTAL 86%；permission 97%，workspace 87%，execution 84%，
       persistence/store 91%，session/service 96%，checkpoint 87%，
-      codebase/context 92%，codebase/index 88%，codebase/search 86%
+      codebase/context 92%，codebase/index 88%，codebase/search 86%，
+      workflow/changeset 86%，workflow/service 87%，workflow/reviewer 88%
 
 命令: uv run ruff format --check src tests
 退出码: 0
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 39 source files）
+退出码: 0（Success: no issues found in 57 source files）
 ```
 
-Agent 测试全部使用临时工作区与脚本化 fake model；**自动化测试未调用真实模型**、**未访问网络**。
-命令/测试执行使用真实子进程（在临时工作区内），用于验证超时、取消、退出码与测试摘要。
+Agent 测试大部分使用临时工作区与脚本化 fake model；**未调用外部模型 provider**。
+`tests/e2e/test_task012_settings_flow.py` 例外：它通过本机 loopback 的
+OpenAI-compatible HTTP 服务发送真实 ChatOpenAI 请求，用于验证模型配置/密钥/请求路径；
+不访问外部网络。命令/测试执行使用真实子进程（在临时工作区内），用于验证超时、取消、退出码与测试摘要。
 另有 2026-10-28 的一次 DeepSeek 真实模型手工 smoke（不属于 pytest，见 README §7.2）。
 在 Windows 上实际执行了 symlink/junction 越界测试（未 skip）。`tests/conftest.py`
 把 `PYTEST_DEBUG_TEMPROOT` 放到工作区内的 `tests/.tmp_parent`，并规避了受限沙箱下
@@ -101,6 +104,48 @@ Agent 测试全部使用临时工作区与脚本化 fake model；**自动化测�
   审批持久化/拒绝、远程取消、失败终态。
 - `tests/e2e/test_cli.py`：CLI `session list/show/recover`、`cancel`、终态拒绝 resume。
 
+安全加固测试（Task 009）：
+
+- `tests/unit/test_permission.py`：shell/network 风险门、`allow_shell/allow_network`
+  显式开关、拒绝指纹跨 `run_command`/`run_tests`、敏感 `env_extra`、扩展凭据路径、
+  审批请求的 session/workspace 绑定、审批超时/取消/异常/参数变化。
+- `tests/unit/test_execution.py`：`requires_isolation` 失败关闭；现有超时/取消/输出/
+  环境白名单/非零退出测试继续运行。
+- `tests/unit/test_workspace.py`、`test_workspace_edges.py`：UNC/盘符/ADS/保留名/
+  symlink/junction/受保护路径。
+- `tests/integration/test_deepagents_contract.py`：ToolNode 白名单，内置文件工具被移除。
+
+Task 010 端到端验收测试：
+
+- `tests/e2e/test_task010_acceptance.py`：独立临时 calculator 项目；基线 pytest
+  确实失败；ScriptedModel 读取源码/测试并调用真实 `edit_file`；真实 Diff；自动发现
+  pytest 并真实执行；独立 `tests/test_acceptance.py` 二次验证。
+- `tests/e2e/test_task010_failures.py`：空任务、缺失工作区、空项目无法规划、
+  未知工具调用、真实测试失败、审批拒绝写入。
+- `tests/unit/test_workflow.py::test_cancelled_agent_reports_cancelled_and_progress`：
+  Agent 取消映射为 `cancelled`，不标记成功，进度阶段存在。
+
+Task 011 TUI 测试：
+
+- `tests/unit/test_tui.py`：Textual headless startup/quit、斜杠命令、真实工作流（ScriptedModel
+  + 真实 edit_file + 真实 pytest）、审批显示与拒绝、中文多行、真实取消、长输出响应、
+  `/review`/`/diff`/`/clear`、delta→final 不重复。
+- `tests/unit/test_tui_events.py`：真实 `EventBus` 到 TUI 事件的映射（tool failed、
+  final message、Diff、cancel、workflow progress）。
+
+Task 012 模型配置测试：
+
+- `tests/unit/test_model_config.py`：profile roundtrip、多 profile、URL/模型/参数校验、
+  明文密钥拒绝、凭据后端不可用不回退、密钥替换/配置保存失败保留旧配置、
+  ChatOpenAI 参数传递、连接成功/失败/超时/认证错误脱敏、启动优先级、
+  Windows Credential Manager 真实读写删测试。
+- `tests/e2e/test_task012_settings_flow.py`：Windows 本机 loopback
+  OpenAI-compatible HTTP 服务 + 真实 ChatOpenAI + TUI `/settings`/重启/
+  `/model test`/真实 Agent 对话；检查请求路径/model/Authorization 存在，
+  并扫描配置、transcript、临时文件确认 dummy key 未泄露。
+- `tests/unit/test_tui.py` 的 settings 测试：`/settings` 保存/取消、密钥不落配置、
+  `/model test`、清除密钥二次确认、保存后真实切换模型实例、切换失败保留旧模型。
+
 代码库理解测试：
 
 - `tests/unit/test_codebase_index.py`：扫描、排除、敏感文件、符号链接、限额、stale。
@@ -110,6 +155,9 @@ Agent 测试全部使用临时工作区与脚本化 fake model；**自动化测�
 - `tests/unit/test_codebase_tool.py`：`codebase` 工具与 DeepAgents 工具节点集成。
 - `tests/unit/test_codebase_developer_tasks.py`：任务 A/B/C 回归（CLI→Agent 链路、
   工具注册/调度/返回、修改前上下文）。
+- `tests/unit/test_workflow.py`：计划只读、范围/脏文件、Diff 审查、真实验证失败/超时、
+  修复上限/无进展、高风险审批、未执行不通过、失败 agent、真实 Git 脏文件。
+- `tests/e2e/test_cli.py`：`change` 计划→修改→Diff→验证→报告最小闭环。
 - `evals/run_codebase_eval.py`：10 个确定性检索任务；结果在
   `evals/results/codebase_retrieval.json`。
 
@@ -337,7 +385,8 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  165 passed, 0 skipped（Windows 本机；自动化测试未调用真实模型；另有手工 DeepSeek smoke）
+摘要:  236 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+      OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 
 规则：
@@ -374,9 +423,9 @@ class ScriptedModel(BaseChatModel):
 | 项 | v1 目标 | 实测 |
 |---|---|---|
 | 整体行覆盖 | ≥ 70% | **86%** |
-| `services/permission.py` | ≥ 90% | **96%** |
+| `services/permission.py` | ≥ 90% | **97%** |
 | `services/workspace.py` | ≥ 85% | **87%** |
-| `services/execution.py` | ≥ 80% | **82%** |
+| `services/execution.py` | ≥ 80% | **84%** |
 | 安全测试套件（§8） | **100% 执行** | 是；无 skip |
 
 > 覆盖率是**下限**，不是目标。为覆盖率而测 = 浪费。

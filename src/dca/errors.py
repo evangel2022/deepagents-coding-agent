@@ -153,3 +153,27 @@ class CheckpointIncompatibleError(DcaError):
 
 class UnsafeResumeError(DcaError):
     error_type = "unsafe_resume"
+
+
+class ChangeScopeError(PolicyDenied):
+    """A write would escape the workflow's planned change scope."""
+
+    error_type = "change_scope"
+
+
+class DirtyWorkspaceError(PolicyDenied):
+    """The target already contains uncommitted user changes."""
+
+    error_type = "dirty_workspace"
+
+
+class VerificationError(DcaError):
+    """A verification command could not be run or was not allowed."""
+
+    error_type = "verification_error"
+
+
+class WorkflowError(DcaError):
+    """The code-change workflow cannot proceed safely."""
+
+    error_type = "workflow_error"

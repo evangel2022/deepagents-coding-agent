@@ -10,16 +10,16 @@
 
 仓库已从“只有设计文档”进入“可运行内核”：
 
-- 代码：`src/dca/`（CLI、Session/Turn、Agent Adapter、Tools、Workspace/Execution/Permission、Events、Persistence）
-- 测试：`tests/`，165 passed，覆盖率 86%
+- 代码：`src/dca/`（CLI、Textual TUI、Session/Turn、Agent Adapter、Tools、Workspace/Execution/Permission、Events、Persistence）
+- 测试：`tests/`，236 passed，覆盖率 86%
 - 依赖：`deepagents 0.7.32`、`langgraph 1.2.18`、`langchain 1.4.7`、
-  `langgraph-checkpoint-sqlite 3.1.2`
+  `langgraph-checkpoint-sqlite 3.1.2`、`textual 8.2.8`（含 Rich 15.0.0）
 - Python：`.python-version` 固定 `3.12.13`；本机系统 Python 3.14.4 未用于本项目 venv
 - 真实模型调用：已做一次 DeepSeek `deepseek-chat` smoke（2026-10-28，手工；见 README §7.2）；
   自动化测试仍使用脚本化 fake model，其他 provider 未验证
 - 已实现：Session/Turn/Approval SQLite、JSONL 事件、LangGraph checkpoint、显式 resume、
   跨进程取消标记、代码库地图/检索/上下文与 `codebase` 工具
-- 未实现：guard 图节点、L0、OS/网络隔离、`apply_patch`、流式 token、真实模型自动化 e2e
+- 未实现：guard 图节点、L0、OS/网络隔离、`apply_patch`、真实 provider token 流、真实模型自动化 e2e
 
 > 本文件其余章节仍是开发规范与设计基线；与实现不一致之处以本节和 `README.md` 为准。
 
@@ -124,6 +124,9 @@ E:\deepagents-coding-agent\
 │   ├── session/              # 生命周期、状态机
 │   ├── agent/                # DeepAgents/LangGraph 适配
 │   ├── tools/                # 6 个模型工具 + codebase 子模块
+│   ├── workflow/             # 计划/范围/Diff 审查/验证/有限修复/报告
+│   ├── tui/                  # Textual App/Controller/审批/Diff
+│   ├── model_config.py       # profile、Windows credential、模型工厂
 │   ├── services/
 │   │   ├── workspace.py      # 路径/读/写/Diff
 │   │   ├── execution.py      # 进程/超时/取消
