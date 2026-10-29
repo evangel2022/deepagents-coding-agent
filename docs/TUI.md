@@ -16,6 +16,10 @@ $env:UV_CACHE_DIR = "$PWD\.uv-cache"
 uv run dca tui --cwd . --model openai:deepseek-chat
 ```
 
+不传 `--cwd` 时，TUI 会恢复 `.dca/workspaces.json` 中保存的默认工作区；显式 `--cwd`
+只影响本次启动，不会覆盖上次保存的选择。若 `--cwd` 与启动目录相同，仍会恢复保存值；
+只有指向不同目录时才作为显式覆盖。
+
 不传 `--model` 也能进入 TUI；先用 `/settings` 配置 profile，再用 `/model` 菜单选择。
 真正执行仍需要对应 provider 的 API key 和有效连接。
 

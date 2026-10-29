@@ -317,8 +317,10 @@ TUI：
 验证命令、Agent 工具都指向新根。旧 Session 保留在旧工作区；活动任务期间拒绝切换。
 
 工作区状态保存在 `<workspace>\.dca\workspaces.json`，并镜像到新工作区以便重启恢复。
-校验实际创建/写入/读取探针文件，不是只检查 `exists()`。Shell 的 `cwd` 也在新根内，
-但 `ExecutionService` 不是 OS 沙箱，已批准子进程仍可能访问根外文件。
+启动时不会用当前目录覆盖已保存默认值；与启动目录相同的 `--cwd` 仍恢复保存值，
+不同目录的 `--cwd` 才显式覆盖。校验实际创建/写入/读取探针文件，不是只检查
+`exists()`。Shell 的 `cwd` 也在新根内，但 `ExecutionService` 不是 OS 沙箱，
+已批准子进程仍可能访问根外文件。
 
 详见 [docs/WORKSPACE.md](docs/WORKSPACE.md)。
 

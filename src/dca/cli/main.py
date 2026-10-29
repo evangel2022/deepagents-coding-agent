@@ -380,9 +380,12 @@ def _cmd_tui(
     *,
     model: Any | None,
 ) -> int:
-    cwd = Path(args.cwd) if args.cwd is not None else Path.cwd()
-    if not cwd.exists() or not cwd.is_dir():
-        parser.error(f"--cwd 不是存在的目录: {cwd}")
+    launch_root = Path.cwd()
+    requested_root = Path(args.cwd) if args.cwd is not None else launch_root
+    if not requested_root.exists() or not requested_root.is_dir():
+        parser.error(f"--cwd 不是存在的目录: {requested_root}")
+    cwd = requested_root
+    explicit_cwd = args.cwd is not None and requested_root.resolve() != launch_root.resolve()
     if args.max_steps < 1:
         parser.error("--max-steps 必须 >= 1")
     if args.max_repairs < 0 or args.max_repairs > 3:
@@ -406,11 +409,10 @@ def _cmd_tui(
             default_workspace_state_path,
         )
 
-        launch_root = cwd
         state_path = default_workspace_state_path(launch_root)
         startup_note = ""
-        selected_root = launch_root
-        if args.cwd is None:
+        selected_root = cwd
+        if not explicit_cwd:
             try:
                 persisted = WorkspaceConfigStore(state_path).load()
             except DcaError as exc:
@@ -427,12 +429,6 @@ def _cmd_tui(
                     selected_root = launch_root
         workspace = open_workspace(selected_root)
         manager = WorkspaceManager(workspace, state_path=state_path)
-        try:
-            manager.save_current()
-        except DcaError as exc:
-            startup_note = (
-                (startup_note + "; ") if startup_note else ""
-            ) + f"工作区配置保存失败: {exc.message}"
         service = ModelConfigService(ModelConfigStore(workspace_config_path(workspace.root)))
         active_profile = ""
         selected_model: Any | None = explicit_model
