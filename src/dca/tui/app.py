@@ -48,6 +48,21 @@ Screen {
     color: $text-muted;
 }
 
+#stream {
+    display: none;
+    height: auto;
+    max-height: 12;
+    margin: 0 1;
+    padding: 0 1;
+    border: round $accent;
+    background: $surface;
+    overflow-y: auto;
+}
+
+#stream.streaming {
+    display: block;
+}
+
 #composer {
     height: 5;
     margin: 0 1 1 1;
@@ -207,14 +222,17 @@ class ChatLog(RichLog):
             self.transcript[-1] += text
         else:
             self.transcript.append("assistant: " + text)
-        self.write(Text(text))
 
     def finish_streamed(self, text: str) -> None:
         if self.transcript and self.transcript[-1].startswith("assistant: "):
             self.transcript[-1] = f"assistant: {text}"
         else:
             self.transcript.append(f"assistant: {text}")
-        self.write(Text("\n", style="dim"))
+        try:
+            self.write(RichMarkdown(text))
+        except Exception:
+            self.write(Text(text))
+        self.write(Text("", style="dim"))
 
     def system(self, text: str, style: str = "dim") -> None:
         self.transcript.append(f"system: {text}")
@@ -229,6 +247,33 @@ class ChatLog(RichLog):
 class StatusBar(Static):
     def update_status(self, text: str) -> None:
         self.update(Text(text))
+
+
+class StreamView(Static):
+    """One live-rendered block for provider deltas.
+
+    RichLog.write() creates a new line per call; writing every provider chunk
+    there made CJK output wrap one or two characters per line.  Keep the
+    accumulating text in one Static and repaint it as a whole.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("", id="stream", markup=False)
+        self._buffer = ""
+
+    def start(self) -> None:
+        self._buffer = ""
+        self.update("")
+        self.add_class("streaming")
+
+    def append(self, text: str) -> None:
+        self._buffer += text
+        self.update(Text(self._buffer))
+
+    def finish(self) -> None:
+        self._buffer = ""
+        self.remove_class("streaming")
+        self.update("")
 
 
 class DiffScreen(ModalScreen[None]):
@@ -287,6 +332,7 @@ class DcaTuiApp(App[None]):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         yield ChatLog()
+        yield StreamView()
         yield StatusBar(id="status")
         yield Composer(
             id="composer",
@@ -341,13 +387,16 @@ class DcaTuiApp(App[None]):
         elif event.kind is TuiEventKind.ASSISTANT_MESSAGE:
             if self._assistant_streamed:
                 chat.finish_streamed(event.text)
+                self.query_one("#stream", StreamView).finish()
             else:
                 chat.assistant(event.text)
         elif event.kind is TuiEventKind.ASSISTANT_DELTA:
             if not self._assistant_streamed:
                 self._assistant_streamed = True
                 chat.start_assistant_stream()
+                self.query_one("#stream", StreamView).start()
             chat.assistant_delta(event.text)
+            self.query_one("#stream", StreamView).append(event.text)
         elif event.kind is TuiEventKind.TURN_COMPLETED:
             self._state = "completed"
             self.controller.set_state("completed")
@@ -420,6 +469,8 @@ class DcaTuiApp(App[None]):
                 )
         finally:
             self._busy = False
+            if self._assistant_streamed:
+                self.query_one("#stream", StreamView).finish()
             self._update_status()
 
     def _handle_command(self, text: str) -> None:
@@ -629,6 +680,7 @@ class DcaTuiApp(App[None]):
 
     def action_clear_chat(self) -> None:
         self.query_one("#chat", ChatLog).clear()
+        self.query_one("#stream", StreamView).finish()
         self.query_one("#chat", ChatLog).system("显示已清空。")
 
     def on_unmount(self) -> None:

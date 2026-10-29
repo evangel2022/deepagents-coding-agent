@@ -16,7 +16,7 @@ from dca.model_config import (
     ModelProfile,
 )
 from dca.services.workspace import WorkspaceService
-from dca.tui.app import DcaTuiApp, DiffScreen
+from dca.tui.app import DcaTuiApp, DiffScreen, StreamView
 from dca.tui.approval import ApprovalScreen
 from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
@@ -302,11 +302,18 @@ async def test_tui_stream_delta_then_final_does_not_duplicate(tmp_path: Path) ->
     async with app.run_test() as pilot:
         app._handle_tui_event(TuiEvent(TuiEventKind.ASSISTANT_DELTA, "Hel"))
         app._handle_tui_event(TuiEvent(TuiEventKind.ASSISTANT_DELTA, "lo"))
+        await pilot.pause()
+        stream = app.query_one("#stream", StreamView)
+        assert stream._buffer == "Hello"
+        assert stream.size.width > 40
+        assert stream.has_class("streaming")
         app._handle_tui_event(TuiEvent(TuiEventKind.ASSISTANT_MESSAGE, "Hello"))
         await pilot.pause()
         transcript = app.query_one("#chat").transcript
         assert transcript[-1] == "assistant: Hello"
         assert sum(item == "assistant: Hello" for item in transcript) == 1
+        assert not stream.has_class("streaming")
+        assert stream._buffer == ""
         await pilot.press("ctrl+q")
         await pilot.pause()
 

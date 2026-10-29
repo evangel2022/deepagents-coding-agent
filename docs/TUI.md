@@ -111,6 +111,8 @@ uv run dca tui --cwd . --model openai:deepseek-chat
 - TUI 传入 `assistant_delta` 回调时，`AgentAdapter` 使用 LangGraph 的
   `stream_mode=["messages","values"]`；provider 真正产生 `AIMessageChunk` 时，
   TUI 增量显示文本；
+- 增量累积在单独的 `StreamView` 中整体重绘，结束时一次性写入最终 Markdown；
+  不把每个 provider chunk 直接写成 RichLog 的独立行（否则中文会一个字一行）；
 - 非流式 provider/测试替身只产生完整 `AIMessage`，此时最终 Agent 文本在
   `session.completed.final_message` 到达时显示。
 
