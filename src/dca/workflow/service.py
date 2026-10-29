@@ -132,8 +132,9 @@ class CodeChangeWorkflow:
                 )
             )
         self._emit(WorkflowStage.MODIFYING, "running agent with write scope")
+        agent_task = _task_with_write_targets(task, plan)
         try:
-            agent_result = self.runner.run(task, write_scope=changes)
+            agent_result = self.runner.run(agent_task, write_scope=changes)
         except Exception as exc:  # noqa: BLE001 - report must not fake success
             current = changes.collect()
             return self._finish(
@@ -240,7 +241,11 @@ class CodeChangeWorkflow:
 
             def repair(attempt: int, _errors: tuple[str, ...]) -> tuple[str, ...]:
                 del attempt
-                repaired = self.runner.run(task, write_scope=changes, feedback=verification)
+                repaired = self.runner.run(
+                    _task_with_write_targets(task, plan),
+                    write_scope=changes,
+                    feedback=verification,
+                )
                 if repaired.status is not SessionStatus.COMPLETED:
                     return ()
                 latest = changes.collect()
@@ -356,6 +361,19 @@ def _report(
         approvals=tuple(approvals),
         notes=tuple(notes),
         generated_at=utc_now_iso(),
+    )
+
+
+def _task_with_write_targets(task: str, plan: TaskPlan) -> str:
+    paths = tuple(change.path for change in plan.changes)
+    if not paths:
+        return task
+    targets = ", ".join(paths)
+    return (
+        task
+        + "\n\n## Authorized write scope (enforced outside the model)\n"
+        + f"Only these workspace-relative paths may be created or modified: {targets}.\n"
+        + "Use edit_file with one of these paths; do not write any other file."
     )
 
 

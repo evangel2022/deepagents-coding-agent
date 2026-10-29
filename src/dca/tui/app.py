@@ -20,12 +20,14 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, RichLog, Static, TextArea
 
+from dca.errors import WorkspaceError
 from dca.events.redact import redact_text
 from dca.tui.approval import TuiApprovalHandler
 from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
 from dca.tui.model_menu import ModelMenuScreen
 from dca.tui.settings import SettingsScreen
+from dca.tui.workspace_menu import WorkspaceScreen
 
 CSS = """
 Screen {
@@ -126,6 +128,14 @@ SettingsScreen {
     align: center middle;
 }
 
+WorkspaceScreen {
+    align: center middle;
+}
+
+DirectoryBrowserScreen {
+    align: center middle;
+}
+
 #settings-dialog {
     width: 90;
     height: 85%;
@@ -157,6 +167,46 @@ SettingsScreen {
 
 #settings-buttons {
     height: auto;
+}
+
+#workspace-dialog,
+#directory-dialog {
+    width: 86;
+    height: auto;
+    max-height: 90%;
+    padding: 1 2;
+    border: thick $accent;
+    background: $surface;
+}
+
+#workspace-title,
+#directory-title {
+    text-style: bold;
+    color: $accent;
+}
+
+#workspace-current,
+#directory-path {
+    color: $text-muted;
+    margin: 0;
+}
+
+#workspace-recent,
+#directory-options {
+    height: 4;
+    min-height: 3;
+    margin: 0;
+}
+
+#workspace-buttons,
+#directory-buttons {
+    height: auto;
+}
+
+#workspace-status {
+    height: 2;
+    min-height: 2;
+    margin: 0;
 }
 """
 
@@ -355,6 +405,11 @@ class DcaTuiApp(App[None]):
                 "模型配置提示: " + redact_text(self.controller.startup_note),
                 style="yellow",
             )
+        if self.controller.workspace_config_error:
+            chat.system(
+                "工作区配置提示: " + redact_text(str(self.controller.workspace_config_error)),
+                style="yellow",
+            )
         chat.system("输入 /help 查看命令；Enter 提交；Ctrl+C 取消当前任务。")
 
     def _from_worker(self, event: TuiEvent) -> None:
@@ -444,7 +499,13 @@ class DcaTuiApp(App[None]):
             report = await asyncio.to_thread(self.controller.run_task, text)
         except Exception as exc:  # noqa: BLE001 - show the actual failure
             self._state = "failed"
-            self.query_one("#chat", ChatLog).error(f"{type(exc).__name__}: {exc}")
+            self.query_one("#chat", ChatLog).error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+            if isinstance(exc, WorkspaceError) and exc.error_type == "empty_plan":
+                self.query_one("#chat", ChatLog).system(
+                    "空工作区/未选目标时，请先用 /allow <文件名>，"
+                    "例如 /allow binary_search.py，然后重新提交任务。",
+                    style="yellow",
+                )
         else:
             self._state = report.status.value
             if report.unexecuted:
@@ -486,6 +547,7 @@ class DcaTuiApp(App[None]):
                 "/model test 测试当前持久化模型连接（真实网络请求）\n"
                 "/settings 打开持久化模型设置面板\n"
                 "/allow <path> 为本轮/后续任务增加一个明确允许写入的文件\n"
+                "/workspace 查看/切换工作区（工作区绑定下一次任务）\n"
                 "/review 用真实 DiffReviewer 审查最后一次修改\n"
                 "/diff 查看实际 workspace Diff\n"
                 "/permissions 查看当前真实权限策略\n"
@@ -563,8 +625,8 @@ class DcaTuiApp(App[None]):
         elif command == "/permissions":
             chat.system(self.controller.permissions())
         elif command == "/allow":
+            current = ", ".join(self.controller.allowed_files) or "(none)"
             if not argument:
-                current = ", ".join(self.controller.allowed_files) or "(none)"
                 chat.system(f"allowed files: {current}")
             elif self._busy:
                 chat.error("任务执行中不能修改写入范围。")
@@ -575,6 +637,19 @@ class DcaTuiApp(App[None]):
                     chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
                 else:
                     chat.system(f"已允许写入: {relative}")
+        elif command in {"/workspace", "/cwd"}:
+            if self._busy:
+                chat.error("任务执行中不能切换工作区；先取消或等待完成。")
+            elif argument:
+                try:
+                    selected = self.controller.switch_workspace(argument)
+                except Exception as exc:  # noqa: BLE001
+                    chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+                else:
+                    chat.system(f"工作区已切换: {selected}", style="green")
+                    self._update_status()
+            else:
+                self.push_screen(WorkspaceScreen(self.controller), self._workspace_done)
         elif command == "/cancel":
             self.action_cancel_or_hint()
         elif command == "/quit":
@@ -631,6 +706,11 @@ class DcaTuiApp(App[None]):
             self.query_one("#chat", ChatLog).system(
                 f"模型已切换: {self.controller.model_label}", style="green"
             )
+        self._update_status()
+
+    def _workspace_done(self, selected: str | None) -> None:
+        if selected:
+            self.query_one("#chat", ChatLog).system(f"工作区已切换: {selected}", style="green")
         self._update_status()
 
     def _test_model_connection(self) -> None:

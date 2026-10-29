@@ -400,11 +400,41 @@ def _cmd_tui(
         )
         from dca.tui.app import run_tui
         from dca.tui.controller import TuiController
+        from dca.workspace_state import (
+            WorkspaceConfigStore,
+            WorkspaceManager,
+            default_workspace_state_path,
+        )
 
-        workspace = open_workspace(cwd)
+        launch_root = cwd
+        state_path = default_workspace_state_path(launch_root)
+        startup_note = ""
+        selected_root = launch_root
+        if args.cwd is None:
+            try:
+                persisted = WorkspaceConfigStore(state_path).load()
+            except DcaError as exc:
+                persisted = None
+                startup_note = f"工作区配置读取失败: {exc.message}；请用 /workspace 重新选择"
+            if persisted and persisted.default_workspace:
+                try:
+                    selected_root = open_workspace(Path(persisted.default_workspace)).root
+                except DcaError as exc:
+                    startup_note = (
+                        f"上次工作区不可用: {persisted.default_workspace}: {exc.message}；"
+                        "请用 /workspace 重新选择"
+                    )
+                    selected_root = launch_root
+        workspace = open_workspace(selected_root)
+        manager = WorkspaceManager(workspace, state_path=state_path)
+        try:
+            manager.save_current()
+        except DcaError as exc:
+            startup_note = (
+                (startup_note + "; ") if startup_note else ""
+            ) + f"工作区配置保存失败: {exc.message}"
         service = ModelConfigService(ModelConfigStore(workspace_config_path(workspace.root)))
         active_profile = ""
-        startup_note = ""
         selected_model: Any | None = explicit_model
         if explicit_model is None:
             try:
@@ -430,6 +460,7 @@ def _cmd_tui(
             model_config=service,
             active_profile=active_profile,
             startup_note=startup_note,
+            workspace_manager=manager,
         )
         return run_tui(controller, approval_timeout_s=args.approval_timeout)
     except KeyboardInterrupt:

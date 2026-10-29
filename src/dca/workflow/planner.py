@@ -108,8 +108,23 @@ class TaskPlanner:
                 )
             )
         if not planned:
+            inferred = self._infer_new_file(task)
+            if inferred is not None:
+                planned.append(
+                    PlannedChange(
+                        path=inferred,
+                        reason="空白工作区：从创建任务推断的新文件；可用 /allow 覆盖",
+                        requirement=task,
+                        risk=self._risk(task, inferred, "source"),
+                        tests=(),
+                        evidence=(),
+                        approved=False,
+                    )
+                )
+        if not planned:
             raise WorkspaceError(
-                "无法从任务上下文确定允许修改的文件；请显式提供允许文件",
+                "无法从任务上下文确定允许修改的文件；请用 /allow <file> 指定目标，"
+                "例如 /allow binary_search.py",
                 error_type="empty_plan",
             )
         commands = (
@@ -141,6 +156,70 @@ class TaskPlanner:
             risks=tuple(risks),
             created_at=utc_now_iso(),
         )
+
+    def _infer_new_file(self, task: str) -> str | None:
+        """Infer a new file only for an otherwise empty project + create task.
+
+        This is deliberately narrow: it does not guess changes in a populated
+        project and can never overwrite an existing path.  The write scope and
+        permission checks still apply after planning.
+        """
+        lowered = task.casefold()
+        if any(
+            phrase in lowered
+            for phrase in (
+                "不用生成文件",
+                "不要生成文件",
+                "无需生成文件",
+                "不要创建文件",
+                "不创建文件",
+                "不要修改文件",
+                "只回答",
+                "不用写文件",
+            )
+        ):
+            return None
+        if not any(
+            phrase in lowered
+            for phrase in (
+                "写",
+                "实现",
+                "创建",
+                "新建",
+                "生成",
+                "添加",
+                "write",
+                "implement",
+                "create",
+                "add",
+                "generate",
+            )
+        ):
+            return None
+        try:
+            visible = [item for item in self.workspace.root.iterdir() if item.name != ".dca"]
+        except OSError:
+            return None
+        if visible:
+            return None
+        if "二分查找" in lowered or "binary search" in lowered:
+            name = "binary_search"
+        elif "快速排序" in lowered or "quick sort" in lowered:
+            name = "quick_sort"
+        elif "冒泡排序" in lowered or "bubble sort" in lowered:
+            name = "bubble_sort"
+        elif "hello" in lowered:
+            name = "hello"
+        else:
+            name = "solution"
+        path = f"{name}.py"
+        try:
+            resolved = self.workspace.resolve(path)
+        except Exception:
+            return None
+        if resolved.exists:
+            return None
+        return resolved.relative
 
     @staticmethod
     def _risk(task: str, path: str, kind: str) -> RiskLevel:

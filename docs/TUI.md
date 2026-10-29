@@ -72,6 +72,8 @@ uv run dca tui --cwd . --model openai:deepseek-chat
 | `/model test` | 对当前 profile 发起真实连接测试 |
 | `/model <profile>` | 切换到持久化 profile，创建真实模型实例 |
 | `/model <provider:model>` | 选择唯一匹配的持久化 profile |
+| `/workspace` | 打开工作区菜单：当前/最近、路径、目录浏览器、校验、新建、切换 |
+| `/workspace <绝对路径>` | 直接校验并切换工作区；不存在时不会自动创建 |
 | `/allow <path>` | 明确增加一个允许写入的文件；用于新建文件或用户确认的目标 |
 | `/review` | 对最后一次真实 Diff 调用 `DiffReviewer` |
 | `/diff` | 打开实际 workspace Diff 查看器 |

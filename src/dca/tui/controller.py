@@ -7,7 +7,9 @@ one-shot CLI and adapts its progress/events for the terminal UI.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +17,12 @@ from langchain_core.language_models import BaseChatModel
 
 from dca.config import DEFAULT_MAX_STEPS, DEFAULT_SESSION_TIMEOUT_S
 from dca.errors import DcaError, UsageError
-from dca.model_config import PROVIDER_LABELS, ModelConfigError, ModelConfigService
+from dca.model_config import (
+    PROVIDER_LABELS,
+    ModelConfigError,
+    ModelConfigService,
+    workspace_config_path,
+)
 from dca.services.permission import ApprovalHandler
 from dca.services.policy import Policy, PolicyError
 from dca.services.workspace import WorkspaceService
@@ -29,6 +36,7 @@ from dca.workflow import (
     SessionAgentRunner,
     WorkflowOptions,
 )
+from dca.workspace_state import WorkspaceManager
 
 
 @dataclass(frozen=True)
@@ -56,8 +64,11 @@ class TuiController:
         model_config: ModelConfigService | None = None,
         active_profile: str = "",
         startup_note: str = "",
+        workspace_manager: WorkspaceManager | None = None,
     ) -> None:
         self.workspace = workspace
+        self.workspace_manager = workspace_manager or WorkspaceManager(workspace)
+        self.workspace_config_error = self.workspace_manager.config_error
         self.model = model
         self.model_config = model_config
         self.active_profile = active_profile
@@ -106,6 +117,45 @@ class TuiController:
         if resolved.relative not in self.allowed_files:
             self.allowed_files = (*self.allowed_files, resolved.relative)
         return resolved.relative
+
+    def workspace_entries(self) -> list[dict[str, Any]]:
+        return [
+            {"path": path, "current": path == str(self.workspace.root)}
+            for path in self.workspace_manager.recent
+        ]
+
+    def validate_workspace(self, path: str, *, create: bool = False) -> dict[str, Any]:
+        return self.workspace_manager.validate_candidate(path, create=create).to_dict()
+
+    def switch_workspace(self, path: str, *, create: bool = False) -> str:
+        """Validate and atomically switch the runtime workspace.
+
+        The old workspace stays active if validation, state persistence, or
+        SessionService construction fails.
+        """
+        if self._busy:
+            raise UsageError("任务执行中不能切换工作区；先取消或等待完成", error_type="busy")
+        candidate = self.workspace_manager.validate_candidate(path, create=create)
+        next_lifecycle = SessionService(candidate.root)
+        candidate = self.workspace_manager.switch(path, create=create)
+        self.workspace = self.workspace_manager.current
+        self.lifecycle = next_lifecycle
+        if self.model_config is not None:
+            source = self.model_config.store.path
+            target = workspace_config_path(self.workspace.root)
+            if source.exists() and source != target and not target.exists():
+                with suppress(OSError):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+        self.allowed_files = ()
+        self.last_report = None
+        self.last_review = None
+        self.events.last_diffs.clear()
+        self.events.session_id = ""
+        self.events.turn_id = ""
+        self._state = "idle"
+        self._dispatch(TuiEvent(TuiEventKind.STATUS, f"workspace: {self.workspace.root}"))
+        return str(candidate.root)
 
     def _dispatch(self, event: TuiEvent) -> None:
         if self._event_handler is not None:

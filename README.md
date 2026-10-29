@@ -303,6 +303,25 @@ TUI：
 <https://api-docs.deepseek.com/guides/thinking_mode/>。
 详见 [docs/MODEL_CONFIG.md](docs/MODEL_CONFIG.md)。
 
+### 5.8 工作区切换
+
+TUI：
+
+```text
+/workspace           打开工作区菜单
+/workspace <绝对路径> 直接校验并切换
+```
+
+不存在的目录不会自动创建；使用菜单的 New folder。切换后，下一次任务使用新的
+`WorkspaceService`、`SessionService` 和工具上下文：文件读写、代码库检索、Diff、
+验证命令、Agent 工具都指向新根。旧 Session 保留在旧工作区；活动任务期间拒绝切换。
+
+工作区状态保存在 `<workspace>\.dca\workspaces.json`，并镜像到新工作区以便重启恢复。
+校验实际创建/写入/读取探针文件，不是只检查 `exists()`。Shell 的 `cwd` 也在新根内，
+但 `ExecutionService` 不是 OS 沙箱，已批准子进程仍可能访问根外文件。
+
+详见 [docs/WORKSPACE.md](docs/WORKSPACE.md)。
+
 
 
 ---
@@ -356,18 +375,19 @@ timeout_s = 600
 [ACCEPTANCE_TASK010.md](ACCEPTANCE_TASK010.md)；Task 011 TUI 验收见
 [ACCEPTANCE_TASK011.md](ACCEPTANCE_TASK011.md)；Task 012 模型配置验收见
 [ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)；Task 013 DeepSeek/TUI 模型选择见
-[ACCEPTANCE_TASK013.md](ACCEPTANCE_TASK013.md)。
+[ACCEPTANCE_TASK013.md](ACCEPTANCE_TASK013.md)；Task 014 工作区切换见
+[ACCEPTANCE_TASK014.md](ACCEPTANCE_TASK014.md)。
 
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 250 passed, exit 0
+# 266 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
-# TOTAL 86%；permission 97%，workspace 87%，execution 84%
+# TOTAL 85%；permission 97%，workspace 87%，execution 84%
 
 uv run ruff format --check src tests
 # exit 0
@@ -376,7 +396,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 58 source files
+# Success: no issues found in 60 source files
 ```
 
 覆盖的验收场景：
@@ -403,6 +423,7 @@ uv run mypy src
 | Task 011 TUI | `tests/unit/test_tui.py`、`tests/unit/test_tui_events.py` |
 | Task 012 模型配置 | `tests/unit/test_model_config.py`、`tests/e2e/test_task012_settings_flow.py` |
 | Task 013 DeepSeek | `tests/e2e/test_task013_deepseek_local.py`、`tests/unit/test_model_config.py` |
+| Task 014 工作区 | `tests/unit/test_workspace_state.py`、`tests/unit/test_tui.py` |
 | 代码库检索评测（10 任务） | `evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json` |
 | 审计打码/完整 Diff 不入日志 | `tests/unit/test_events.py`、`test_session.py` |
 | Shell 越权边界（证明无 OS 隔离） | `tests/unit/test_execution.py::test_shell_is_not_an_os_sandbox` |
@@ -479,7 +500,7 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 250 个测试、覆盖率 86%。
+- 266 个测试、覆盖率 85%。
 
 ### 未实现（明确边界）
 
@@ -539,6 +560,7 @@ src/dca/
   `specs/code-change-workflow.md`
 - 交互式 TUI：`docs/TUI.md`
 - 模型配置与 Windows 凭据：`docs/MODEL_CONFIG.md`
+- 工作区选择/切换：`docs/WORKSPACE.md`
 - 评测：`evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json`
 
 本仓库当前是 Git 仓库；工作区的未提交改动需按 PR 流程评审。所有生成文件均在

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 from tests.support import AllowAll, ScriptedModel
-from textual.widgets import Input, Select
+from textual.widgets import Button, Input, Select
 
 from dca.model_config import (
     MemoryCredentialStore,
@@ -22,6 +22,7 @@ from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
 from dca.tui.model_menu import ModelMenuScreen
 from dca.tui.settings import SettingsScreen
+from dca.tui.workspace_menu import DirectoryBrowserScreen, WorkspaceScreen
 from dca.workflow import WorkflowStatus
 
 
@@ -590,6 +591,51 @@ async def test_tui_allow_adds_new_write_target(tmp_path: Path) -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert "binary_search.py" in "\n".join(app.query_one("#chat").transcript)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_tui_workspace_menu_cancel_and_switch(tmp_path: Path) -> None:
+    a = tmp_path / "Project A 中文"
+    b = tmp_path / "Project B with spaces"
+    a.mkdir()
+    b.mkdir()
+    (a / "a.txt").write_text("A\n", encoding="utf-8")
+    (b / "b.txt").write_text("B\n", encoding="utf-8")
+    controller = TuiController(WorkspaceService(a), "test:model", max_repairs=0)
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/workspace"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, WorkspaceScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert controller.workspace.root == a.resolve()
+        composer.text = "/workspace"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, WorkspaceScreen)
+        app.screen.query_one("#workspace-path", Input).value = str(b)
+        app.screen.query_one("#switch", Button).press()
+        await pilot.pause()
+        assert controller.workspace.root == b.resolve()
+        assert (b / "b.txt").read_text(encoding="utf-8") == "B\n"
+        assert (a / "a.txt").exists()
+        composer.text = "/workspace"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, WorkspaceScreen)
+        app.screen.query_one("#browse", Button).press()
+        await pilot.pause()
+        assert isinstance(app.screen, DirectoryBrowserScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
         await pilot.press("ctrl+q")
         await pilot.pause()
 

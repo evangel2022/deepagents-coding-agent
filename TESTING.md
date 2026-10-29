@@ -12,12 +12,12 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 250 passed（0 skipped）
+摘要: 266 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
 退出码: 0
-摘要: TOTAL 86%；permission 97%，workspace 87%，execution 84%，
+摘要: TOTAL 85%；permission 97%，workspace 87%，execution 84%，
       persistence/store 91%，session/service 96%，checkpoint 87%，
       codebase/context 92%，codebase/index 88%，codebase/search 86%，
       workflow/changeset 86%，workflow/service 87%，workflow/reviewer 88%
@@ -27,7 +27,7 @@
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 58 source files）
+退出码: 0（Success: no issues found in 60 source files）
 ```
 
 Agent 测试大部分使用临时工作区与脚本化 fake model；**未调用外部模型 provider**。
@@ -156,6 +156,16 @@ Task 013 DeepSeek / 模型菜单测试：
   `max_tokens`，并确认 dummy key 不在请求记录中。**不是真实 DeepSeek 服务。**
 - `tests/unit/test_tui.py`：DeepSeek `/settings` 默认值、键盘模型菜单 Enter/Esc、
   切换后真实 model label 与 active profile、无匹配 profile 时保留旧模型。
+
+Task 014 工作区测试：
+
+- `tests/unit/test_workspace_state.py`：中文/空格路径切换、目录不存在拒绝、
+  显式新建、配置持久化/镜像、旧状态损坏、写权限探针、切换保存失败保留旧根、
+  Agent 真实 `edit_file` 在新根创建且旧根不产生文件、`ExecutionService` cwd、
+  `SessionService` 记录工作区恢复。
+- `tests/unit/test_tui.py::test_tui_workspace_menu_cancel_and_switch`：`/workspace`
+  菜单、Esc 取消不改变根、真实 Switch、目录浏览器打开。
+- 既有 `tests/unit/test_workspace.py` 继续验证路径穿越、symlink/junction 越界。
 
 代码库理解测试：
 
@@ -396,7 +406,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  250 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+摘要:  266 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
       OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 
@@ -433,7 +443,7 @@ class ScriptedModel(BaseChatModel):
 
 | 项 | v1 目标 | 实测 |
 |---|---|---|
-| 整体行覆盖 | ≥ 70% | **86%** |
+| 整体行覆盖 | ≥ 70% | **85%** |
 | `services/permission.py` | ≥ 90% | **97%** |
 | `services/workspace.py` | ≥ 85% | **87%** |
 | `services/execution.py` | ≥ 80% | **84%** |

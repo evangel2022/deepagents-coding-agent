@@ -15,7 +15,7 @@
 **已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 250 passed，覆盖率 86%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 266 passed，覆盖率 85%。
 
 与本文设计基线的差异：
 
@@ -314,6 +314,21 @@ class ExecutionService(Protocol):
 
 代码：`src/dca/model_config.py`、`src/dca/tui/settings.py`、`src/dca/tui/model_menu.py`；
 文档：`docs/MODEL_CONFIG.md`、`docs/TUI.md`。
+
+### 3.14 Workspace State（TUI 工作区边界）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | 候选路径校验、读写探针、切换、最近列表/默认工作区持久化 |
+| **不负责** | 不执行工具、不移动/删除项目文件、不替代 OS 沙箱 |
+| **当前根** | `TuiController.workspace` / `TuiController.lifecycle` 在切换时一起替换 |
+| **持久化** | `<workspace>\.dca\workspaces.json`，原子写；成功后镜像到新工作区 |
+| **Session** | `SessionService` 保存每个 Session 的 `workspace_root`；恢复使用记录值 |
+| **失败** | 校验/探针/持久化失败保留旧工作区；活动任务期间拒绝切换 |
+| **Shell** | cwd 绑定新根；仍不是 OS 隔离，已批准子进程可越界 |
+
+代码：`src/dca/workspace_state.py`、`src/dca/tui/workspace_menu.py`；
+文档：`docs/WORKSPACE.md`。
 
 ---
 
