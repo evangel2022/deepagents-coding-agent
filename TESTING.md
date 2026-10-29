@@ -12,12 +12,12 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 266 passed（0 skipped）
+摘要: 277 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
 退出码: 0
-摘要: TOTAL 85%；permission 97%，workspace 87%，execution 84%，
+摘要: TOTAL 84%；permission 97%，workspace 87%，execution 84%，
       persistence/store 91%，session/service 96%，checkpoint 87%，
       codebase/context 92%，codebase/index 88%，codebase/search 86%，
       workflow/changeset 86%，workflow/service 87%，workflow/reviewer 88%
@@ -27,7 +27,7 @@
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 60 source files）
+退出码: 0（Success: no issues found in 65 source files）
 ```
 
 Agent 测试大部分使用临时工作区与脚本化 fake model；**未调用外部模型 provider**。
@@ -166,6 +166,15 @@ Task 014 工作区测试：
 - `tests/unit/test_tui.py::test_tui_workspace_menu_cancel_and_switch`：`/workspace`
   菜单、Esc 取消不改变根、真实 Switch、目录浏览器打开。
 - 既有 `tests/unit/test_workspace.py` 继续验证路径穿越、symlink/junction 越界。
+
+多 Agent 测试：
+
+- `tests/unit/test_multiagent.py`：任务字段/依赖环/重复 ID/共享写路径冲突、
+  只读并行与最大并发、依赖顺序、失败阻断、有限重试与非重试鉴权错误、
+  超时/取消状态、角色工具白名单、真实 Coding `edit_file` 变更、
+  Research 真实文件不可修改、Coordinator 不把未验证结果当 accepted。
+- `tests/unit/test_tui.py::test_tui_team_command_tracks_real_subtask`：真实 `/team`
+  Research 子任务、`/tasks` 状态显示。
 
 代码库理解测试：
 
@@ -406,7 +415,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  266 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+摘要:  277 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
       OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 
@@ -443,7 +452,7 @@ class ScriptedModel(BaseChatModel):
 
 | 项 | v1 目标 | 实测 |
 |---|---|---|
-| 整体行覆盖 | ≥ 70% | **85%** |
+| 整体行覆盖 | ≥ 70% | **84%** |
 | `services/permission.py` | ≥ 90% | **97%** |
 | `services/workspace.py` | ≥ 85% | **87%** |
 | `services/execution.py` | ≥ 80% | **84%** |

@@ -15,7 +15,7 @@
 **已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 266 passed，覆盖率 85%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 277 passed，覆盖率 84%。
 
 与本文设计基线的差异：
 
@@ -329,6 +329,23 @@ class ExecutionService(Protocol):
 
 代码：`src/dca/workspace_state.py`、`src/dca/tui/workspace_menu.py`；
 文档：`docs/WORKSPACE.md`。
+
+### 3.15 Multi-Agent Scheduling（受控协作）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | 子任务模型、依赖/并发调度、角色工具白名单、结果证据验收 |
+| **主 Agent** | `MultiAgentCoordinator`；当前使用确定性的最小分解，不伪造模型规划 |
+| **子 Agent** | `SessionSubTaskExecutor` 用真实 `TaskSessionManager`/`AgentAdapter` 执行 |
+| **隔离** | Research/Review/Test 只读；Coding 受 `ChangeSetManager.write_paths` 限制 |
+| **并行** | 只读任务有界并行；共享工作区写任务强制串行 |
+| **失败** | 依赖失败阻断后继；有限重试；鉴权/权限/参数错误不重试 |
+| **取消** | Scheduler cancel → CancelToken；底层线程中断为 best-effort |
+| **证据** | Coding 必须有实际 files_changed；Test 必须有 tests_run；否则不 accepted |
+| **DeepAgents** | 当前未启用原生 `task` 工具；因 AgentAdapter 禁用 general-purpose subagent 且需保持审批/scope |
+
+代码：`src/dca/multiagent/`、`src/dca/tui/controller.py`、`src/dca/tui/app.py`；
+文档：`docs/MULTI_AGENT.md`。
 
 ---
 

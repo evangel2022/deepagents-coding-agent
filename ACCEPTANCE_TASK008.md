@@ -58,10 +58,10 @@
 
 ```text
 uv run python -m pytest -q
-266 passed, 0 skipped, exit 0
+277 passed, 0 skipped, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-266 passed, exit 0
+277 passed, exit 0
 uv run python -m coverage report --format=total
 86
 

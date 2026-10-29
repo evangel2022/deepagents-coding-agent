@@ -641,6 +641,38 @@ async def test_tui_workspace_menu_cancel_and_switch(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_tui_team_command_tracks_real_subtask(tmp_path: Path) -> None:
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    controller = TuiController(
+        WorkspaceService(tmp_path),
+        ScriptedModel(responses=[AIMessage(content="research ok")]),
+        max_repairs=0,
+        max_steps=3,
+    )
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/team inspect hello"
+        await pilot.press("enter")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if controller.last_team is not None:
+                break
+        assert controller.last_team is not None
+        assert controller.last_team.tasks[0].task_id == "research-1"
+        assert controller.last_team.tasks[0].status.value == "succeeded"
+        transcript = "\n".join(app.query_one("#chat").transcript)
+        assert "[team]" in transcript
+        composer.text = "/tasks"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "research-1" in "\n".join(app.query_one("#chat").transcript)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
 async def test_tui_slash_permissions_and_model(tmp_path: Path) -> None:
     controller = TuiController(WorkspaceService(tmp_path), "old:model", max_repairs=0)
     app = DcaTuiApp(controller)

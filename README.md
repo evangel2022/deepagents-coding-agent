@@ -322,6 +322,28 @@ TUI：
 
 详见 [docs/WORKSPACE.md](docs/WORKSPACE.md)。
 
+### 5.9 受控多 Agent 协作
+
+TUI：
+
+```text
+/allow <file> 指定 Coding 的写入范围
+/team <task>  运行受控 Research/Coding/Test/Review 计划
+/tasks        显示最近团队任务状态
+```
+
+实现：
+
+- `src/dca/multiagent/models.py`：SubTask/依赖/状态/权限
+- `src/dca/multiagent/scheduler.py`：有界并发、依赖、超时、取消、有限重试
+- `src/dca/multiagent/executor.py`：真实 Session/AgentAdapter 子任务
+- `src/dca/multiagent/coordinator.py`：分解、证据验收、冲突/未验证报告
+- `src/dca/tui/controller.py` / `app.py`：`/team`、`/tasks`
+
+Research/Review/Test 默认只读；Coding 只能使用显式 `write_paths`。共享工作区写任务
+强制串行；没有独立 worktree 时不做并行写入。详见
+[docs/MULTI_AGENT.md](docs/MULTI_AGENT.md)。
+
 
 
 ---
@@ -376,18 +398,19 @@ timeout_s = 600
 [ACCEPTANCE_TASK011.md](ACCEPTANCE_TASK011.md)；Task 012 模型配置验收见
 [ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)；Task 013 DeepSeek/TUI 模型选择见
 [ACCEPTANCE_TASK013.md](ACCEPTANCE_TASK013.md)；Task 014 工作区切换见
-[ACCEPTANCE_TASK014.md](ACCEPTANCE_TASK014.md)。
+[ACCEPTANCE_TASK014.md](ACCEPTANCE_TASK014.md)；多 Agent 协作验收见
+[ACCEPTANCE_MULTI_AGENT.md](ACCEPTANCE_MULTI_AGENT.md)。
 
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 266 passed, exit 0
+# 277 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
-# TOTAL 85%；permission 97%，workspace 87%，execution 84%
+# TOTAL 84%；permission 97%，workspace 87%，execution 84%
 
 uv run ruff format --check src tests
 # exit 0
@@ -396,7 +419,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 60 source files
+# Success: no issues found in 65 source files
 ```
 
 覆盖的验收场景：
@@ -500,7 +523,7 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 266 个测试、覆盖率 85%。
+- 277 个测试、覆盖率 84%。
 
 ### 未实现（明确边界）
 
@@ -561,6 +584,7 @@ src/dca/
 - 交互式 TUI：`docs/TUI.md`
 - 模型配置与 Windows 凭据：`docs/MODEL_CONFIG.md`
 - 工作区选择/切换：`docs/WORKSPACE.md`
+- 多 Agent 协作：`docs/MULTI_AGENT.md`
 - 评测：`evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json`
 
 本仓库当前是 Git 仓库；工作区的未提交改动需按 PR 流程评审。所有生成文件均在

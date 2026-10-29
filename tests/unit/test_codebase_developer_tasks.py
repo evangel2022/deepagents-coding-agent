@@ -88,9 +88,7 @@ def test_task_b_distinguishes_direct_call_from_toolnode_dispatch() -> None:
 
     registry = ws.read_text(ws.resolve("src/dca/tools/registry.py"), limit=2000, max_bytes=100_000)
     assert "def build_tools" in registry.content
-    assert "return [read_file, search, codebase_tool, edit_file, run_command, run_tests]" in (
-        registry.content
-    )
+    assert "if ctx.allowed_tools is not None" in (registry.content)
 
 
 def test_task_c_context_includes_implementation_callers_types_and_tests() -> None:

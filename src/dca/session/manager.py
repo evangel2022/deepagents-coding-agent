@@ -135,6 +135,8 @@ class SessionConfig:
     request_id: str | None = None
     resume: bool = False
     write_scope: WriteScope | None = None
+    allowed_tools: frozenset[str] | None = None
+    cancel_token: CancelToken | None = None
 
 
 @dataclass(frozen=True)
@@ -318,7 +320,7 @@ class TaskSessionManager:
             bus.subscribe(_lifecycle_subscriber(lifecycle, turn_id))
         if config.event_subscriber is not None:
             bus.subscribe(config.event_subscriber)
-        token = CancelToken()
+        token = config.cancel_token or CancelToken()
         timer: threading.Timer | None = None
         cancel_stop = threading.Event()
         cancel_watcher: threading.Thread | None = None
@@ -427,6 +429,7 @@ class TaskSessionManager:
                 command_timeout_s=config.command_timeout_s,
                 test_timeout_s=config.test_timeout_s,
                 write_scope=config.write_scope,
+                allowed_tools=config.allowed_tools,
             )
             tools = build_tools(context)
             adapter = AgentAdapter(

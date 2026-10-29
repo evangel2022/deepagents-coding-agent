@@ -54,6 +54,7 @@ class ToolContext:
     command_timeout_s: float = DEFAULT_COMMAND_TIMEOUT_S
     test_timeout_s: float = DEFAULT_TEST_TIMEOUT_S
     write_scope: WriteScope | None = None
+    allowed_tools: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -460,7 +461,10 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         except DcaError as exc:
             return _failed(ctx, start, exc)
 
-    return [read_file, search, codebase_tool, edit_file, run_command, run_tests]
+    tools = [read_file, search, codebase_tool, edit_file, run_command, run_tests]
+    if ctx.allowed_tools is not None:
+        tools = [tool for tool in tools if tool.name in ctx.allowed_tools]
+    return tools
 
 
 def _start(ctx: ToolContext, tool: str, call_id: str, args: dict[str, Any]) -> _ToolStart:

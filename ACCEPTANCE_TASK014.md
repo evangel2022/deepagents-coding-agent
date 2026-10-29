@@ -183,13 +183,13 @@ ExecutionService(new_root).run(
 
 ```text
 .\.venv\Scripts\python.exe -m pytest -q
-266 passed, 0 skipped, exit 0
+277 passed, 0 skipped, exit 0
 ```
 
 ```text
-coverage total: 85
+coverage total: 84
 ruff format/check: exit 0
-mypy: 0 issues in 60 source files
+mypy: 0 issues in 65 source files
 ```
 
 关键测试：
@@ -269,14 +269,14 @@ Project B with spaces/src/demo.py
 
 ```text
 .\.venv\Scripts\python.exe -m pytest -q
-266 passed, 0 skipped, exit 0
+277 passed, 0 skipped, exit 0
 
 .\.venv\Scripts\python.exe -m coverage run --source=src/dca -m pytest -q
-266 passed, exit 0
-coverage total: 85
+277 passed, exit 0
+coverage total: 84
 
 ruff format/check: exit 0
-mypy: 0 issues in 60 source files
+mypy: 0 issues in 65 source files
 ```
 
 未执行 Git commit/reset/stash/checkout。

@@ -108,6 +108,17 @@ OS 进程存活探测、exactly-once。
 - 旧配置若含 `api_key`/`key` 字段会拒绝读取并提示手动迁移，不会自动删除用户数据。
 - 详见 [`docs/MODEL_CONFIG.md`](docs/MODEL_CONFIG.md)。
 
+### 0.6 多 Agent 边界
+
+- Research/Review/Test 子 Agent 使用只读 Session 和角色工具白名单；
+- Coding 子 Agent 只能通过 `ChangeSetManager` 的 `write_paths` 写文件；
+- 共享工作区的写任务串行（`max_write_concurrency=1`），没有并行写；
+- 没有独立 worktree 时，不做自动 merge；共享写路径无依赖会拒绝计划；
+- 子 Agent 仍共用同一 Windows 用户和进程文件权限；不是 OS 沙箱；
+- DeepAgents 原生 `task` 工具当前未启用；不能声称使用其隔离能力；
+- 底层取消是 CancelToken best-effort，不能保证立即中断在途模型请求。
+- 详见 [`docs/MULTI_AGENT.md`](docs/MULTI_AGENT.md)。
+
 
 ---
 

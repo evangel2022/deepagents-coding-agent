@@ -534,6 +534,41 @@ class DcaTuiApp(App[None]):
                 self.query_one("#stream", StreamView).finish()
             self._update_status()
 
+    def _start_team(self, text: str) -> None:
+        self.query_one("#chat", ChatLog).system(f"[team] {text}", style="bold cyan")
+        self._busy = True
+        self._state = "team_starting"
+        self._update_status()
+        self._task = asyncio.create_task(self._run_team(text))
+
+    async def _run_team(self, text: str) -> None:
+        try:
+            report = await asyncio.to_thread(self.controller.run_team, text)
+        except Exception as exc:  # noqa: BLE001
+            self._state = "team_failed"
+            self.query_one("#chat", ChatLog).error(
+                f"team {type(exc).__name__}: {redact_text(str(exc))}"
+            )
+        else:
+            self._state = "team_passed" if report.accepted else "team_failed"
+            for task in report.tasks:
+                self.query_one("#chat", ChatLog).system(
+                    f"[team] {task.task_id} role={task.assigned_agent.value} "
+                    f"status={task.status.value}"
+                    + (f" error={redact_text(task.error)}" if task.error else ""),
+                    style="green" if task.status.value == "succeeded" else "yellow",
+                )
+            self.query_one("#chat", ChatLog).system(
+                f"team: {report.summary} accepted={report.accepted}", style="yellow"
+            )
+            if report.unverified:
+                self.query_one("#chat", ChatLog).system(
+                    "team unverified: " + "; ".join(report.unverified), style="yellow"
+                )
+        finally:
+            self._busy = False
+            self._update_status()
+
     def _handle_command(self, text: str) -> None:
         command, _, argument = text.partition(" ")
         argument = argument.strip()
@@ -548,6 +583,8 @@ class DcaTuiApp(App[None]):
                 "/settings 打开持久化模型设置面板\n"
                 "/allow <path> 为本轮/后续任务增加一个明确允许写入的文件\n"
                 "/workspace 查看/切换工作区（工作区绑定下一次任务）\n"
+                "/team <task> 运行受控多 Agent 计划（Research/Coding/Test/Review）\n"
+                "/tasks 查看最近多 Agent 任务状态\n"
                 "/review 用真实 DiffReviewer 审查最后一次修改\n"
                 "/diff 查看实际 workspace Diff\n"
                 "/permissions 查看当前真实权限策略\n"
@@ -650,6 +687,15 @@ class DcaTuiApp(App[None]):
                     self._update_status()
             else:
                 self.push_screen(WorkspaceScreen(self.controller), self._workspace_done)
+        elif command == "/team":
+            if not argument:
+                chat.error("用法: /team <task>；先用 /allow <file> 指定写入目标。")
+            elif self._busy:
+                chat.error("任务正在执行；先取消或等待完成。")
+            else:
+                self._start_team(argument)
+        elif command == "/tasks":
+            chat.system(self.controller.team_summary())
         elif command == "/cancel":
             self.action_cancel_or_hint()
         elif command == "/quit":

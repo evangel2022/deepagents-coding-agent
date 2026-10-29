@@ -23,6 +23,13 @@ from dca.model_config import (
     ModelConfigService,
     workspace_config_path,
 )
+from dca.multiagent import MultiAgentConfig, SubTaskEvent
+from dca.multiagent.coordinator import (
+    MultiAgentCoordinator,
+    MultiAgentReport,
+    decompose_minimal,
+)
+from dca.multiagent.executor import SessionSubTaskExecutor
 from dca.services.permission import ApprovalHandler
 from dca.services.policy import Policy, PolicyError
 from dca.services.workspace import WorkspaceService
@@ -90,6 +97,8 @@ class TuiController:
         self.lifecycle = SessionService(workspace.root)
         self.last_report: ExecutionReport | None = None
         self.last_review: ReviewResult | None = None
+        self.last_team: MultiAgentReport | None = None
+        self._team_coordinator: MultiAgentCoordinator | None = None
         self._busy = False
         self._state = "idle"
         self._event_handler: Callable[[TuiEvent], None] | None = None
@@ -361,7 +370,77 @@ class TuiController:
         finally:
             self._busy = False
 
+    def run_team(self, task: str) -> MultiAgentReport:
+        if not task.strip():
+            raise UsageError("task 不能为空", error_type="empty_task")
+        if self.model is None:
+            raise UsageError(
+                "模型未配置；使用 /model <provider:model> 或启动时 --model",
+                error_type="missing_model",
+            )
+        if self._busy:
+            raise UsageError("任务执行中不能启动多 Agent 任务", error_type="busy")
+        self._busy = True
+        self._state = "team_starting"
+        try:
+            tasks = decompose_minimal(task, allowed_files=self.allowed_files)
+            executor = SessionSubTaskExecutor(
+                self.workspace,
+                self.model,
+                approval_handler=self._approval_handler,
+                model_label=self.model_label,
+            )
+
+            def on_task_event(event: SubTaskEvent) -> None:
+                self._dispatch(
+                    TuiEvent(
+                        TuiEventKind.STATUS,
+                        f"[team] {event.task_id} {event.status.value}",
+                        details={
+                            "state": event.status.value,
+                            "task_id": event.task_id,
+                            "attempt": event.attempt,
+                        },
+                    )
+                )
+
+            report = MultiAgentCoordinator(
+                self.workspace,
+                executor,
+                config=MultiAgentConfig(),
+                on_event=on_task_event,
+            )
+            self._team_coordinator = report
+            result = report.run(task, tasks)
+            self.last_team = result
+            self._state = "team_passed" if result.accepted else "team_failed"
+            return result
+        except Exception:
+            self._state = "team_error"
+            raise
+        finally:
+            self._team_coordinator = None
+            self._busy = False
+
+    def team_summary(self) -> str:
+        if self.last_team is None:
+            return "没有多 Agent 任务记录。"
+        lines = [f"team: {self.last_team.summary} accepted={self.last_team.accepted}"]
+        for task in self.last_team.tasks:
+            lines.append(
+                f"{task.task_id} [{task.assigned_agent.value}] {task.status.value}"
+                + (f" error={task.error}" if task.error else "")
+            )
+        if self.last_team.unverified:
+            lines.append("未验证: " + "; ".join(self.last_team.unverified))
+        return "\n".join(lines)
+
     def cancel(self) -> bool:
+        if self._team_coordinator is not None:
+            cancelled = self._team_coordinator.cancel()
+            if cancelled:
+                self._state = "cancelling"
+                return True
         turn_id = self.events.turn_id
         if not turn_id:
             return False
