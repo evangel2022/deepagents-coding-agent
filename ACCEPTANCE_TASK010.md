@@ -11,20 +11,20 @@
 
 ```text
 uv run python -m pytest -q
-241 passed, 0 skipped, 8 warnings, exit 0
+250 passed, 0 skipped, 8 warnings, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-241 passed, exit 0
+250 passed, exit 0
 coverage total: 87
 
 uv run ruff format --check src tests   -> exit 0
 uv run ruff check src tests            -> exit 0
-uv run mypy src                        -> 0 issues, 57 source files
+uv run mypy src                        -> 0 issues, 58 source files
 
 ```
 
 8 个 warning 来自 pytest 在 Windows 临时目录清理 `pytest-cache-files-*` 时的
-`PermissionError`；不是测试失败或 skip，也不改变 241 passed 的结果。
+`PermissionError`；不是测试失败或 skip，也不改变 250 passed 的结果。
 
 ---
 

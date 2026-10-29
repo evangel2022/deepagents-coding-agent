@@ -22,8 +22,27 @@ from urllib.parse import urlparse
 from dca.errors import DcaError
 from dca.events.redact import redact_text
 
-SUPPORTED_PROVIDERS = ("openai", "openai-compatible")
+SUPPORTED_PROVIDERS = ("openai", "openai-compatible", "deepseek")
 DEFAULT_PROFILE = "default"
+
+DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
+PROVIDER_LABELS: dict[str, str] = {
+    "openai": "OpenAI",
+    "openai-compatible": "OpenAI-compatible",
+    "deepseek": "DeepSeek",
+}
+PROVIDER_DEFAULT_BASE_URLS: dict[str, str] = {
+    "deepseek": DEEPSEEK_DEFAULT_BASE_URL,
+}
+PROVIDER_DEFAULT_MODELS: dict[str, str] = {
+    "deepseek": DEEPSEEK_DEFAULT_MODEL,
+}
+PROVIDER_ENV_KEYS: dict[str, str] = {
+    "deepseek": "DEEPSEEK_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "openai-compatible": "",
+}
 
 
 class ModelConfigError(DcaError):
@@ -36,6 +55,22 @@ class CredentialStoreError(ModelConfigError):
 
 class UnsupportedProviderError(ModelConfigError):
     error_type = "unsupported_provider"
+
+
+def effective_base_url(profile: ModelProfile) -> str:
+    return profile.base_url or PROVIDER_DEFAULT_BASE_URLS.get(profile.provider, "")
+
+
+def provider_env_key(provider: str) -> str:
+    return PROVIDER_ENV_KEYS.get(provider, "")
+
+
+def provider_env_api_key(provider: str) -> str | None:
+    name = provider_env_key(provider)
+    if not name:
+        return None
+    value = os.environ.get(name, "").strip()
+    return value or None
 
 
 @dataclass(frozen=True)
@@ -70,6 +105,14 @@ class ModelProfile:
         if self.max_output_tokens is not None and not 1 <= self.max_output_tokens <= 1_000_000:
             raise ModelConfigError(
                 "max_output_tokens 必须在 1..1000000", error_type="invalid_max_tokens"
+            )
+        if (
+            self.provider == "deepseek"
+            and self.max_output_tokens is not None
+            and self.max_output_tokens > 393_216
+        ):
+            raise ModelConfigError(
+                "DeepSeek max_output_tokens 上限为 393216", error_type="invalid_max_tokens"
             )
         if not 0 < self.timeout_s <= 1800:
             raise ModelConfigError("timeout_s 必须在 0..1800", error_type="invalid_timeout")
@@ -432,7 +475,7 @@ class ModelConfigService:
         config = self.load()
         profiles: dict[str, Any] = {}
         for name, profile in config.profiles.items():
-            has_key = bool(profile.credential_ref) and self._has_credential(profile.credential_ref)
+            has_key = self._has_effective_key(profile)
             profiles[name] = profile.public(has_api_key=has_key)
         return {
             "config_path": str(self.store.path),
@@ -518,12 +561,23 @@ class ModelConfigService:
         profile = config.profiles.get(selected)
         if profile is None:
             raise ModelConfigError(f"profile 不存在: {selected}", error_type="profile_not_found")
-        key = self.credentials.get(profile.credential_ref) if profile.credential_ref else None
+        key = self._lookup_key(profile)
         if not key:
             raise ModelConfigError(
                 f"profile {selected!r} 没有可用 API key", error_type="credential_missing"
             )
         return ResolvedModel(profile, key)
+
+    def _lookup_key(self, profile: ModelProfile) -> str | None:
+        if profile.credential_ref:
+            return self.credentials.get(profile.credential_ref)
+        return provider_env_api_key(profile.provider)
+
+    def _has_effective_key(self, profile: ModelProfile) -> bool:
+        try:
+            return bool(self._lookup_key(profile))
+        except CredentialStoreError:
+            return False
 
     def create_model(self, name: str | None = None) -> Any:
         return self._model_factory(self.resolve(name))
@@ -536,7 +590,7 @@ class ModelConfigService:
         profile.validate()
         key = api_key
         if not key:
-            key = self.credentials.get(profile.credential_ref) if profile.credential_ref else None
+            key = self._lookup_key(profile)
         if not key:
             return {
                 "ok": False,
@@ -616,7 +670,7 @@ def build_chat_model(resolved: ResolvedModel) -> Any:
     providers fail instead of silently falling back to OpenAI.
     """
     profile = resolved.profile
-    if profile.provider not in {"openai", "openai-compatible"}:
+    if profile.provider not in {"openai", "openai-compatible", "deepseek"}:
         raise UnsupportedProviderError(f"不支持的 provider: {profile.provider}")
     try:
         from langchain_openai import ChatOpenAI
@@ -632,12 +686,24 @@ def build_chat_model(resolved: ResolvedModel) -> Any:
         "timeout": profile.timeout_s,
         "streaming": True,
     }
-    if profile.base_url:
-        kwargs["base_url"] = profile.base_url
+    base_url = effective_base_url(profile)
+    if base_url:
+        kwargs["base_url"] = base_url
     if profile.max_output_tokens is not None:
-        kwargs["max_completion_tokens"] = profile.max_output_tokens
-    if profile.provider == "openai-compatible":
+        # OpenAI SDK 1.x normalizes ChatOpenAI(max_tokens=...) to
+        # max_completion_tokens; DeepSeek's documented Chat Completions parameter
+        # is max_tokens, so send that explicitly instead.
+        if profile.provider == "deepseek":
+            kwargs["extra_body"] = {"max_tokens": profile.max_output_tokens}
+        else:
+            kwargs["max_completion_tokens"] = profile.max_output_tokens
+    if profile.provider in {"openai-compatible", "deepseek"}:
         kwargs["use_responses_api"] = False
+    if profile.provider == "deepseek":
+        # DeepSeek enables thinking by default.  Its tool-call protocol requires
+        # reasoning_content to be replayed on later turns; we have not verified
+        # that LangChain does that, so this first integration disables thinking.
+        kwargs["reasoning_effort"] = "none"
     return ChatOpenAI(**kwargs)
 
 
@@ -693,10 +759,14 @@ def _classify_connection_error(exc: BaseException) -> str:
     status = getattr(exc, "status_code", None)
     if status == 401 or "authentication" in name:
         return "authentication_failed"
+    if status == 402:
+        return "insufficient_balance"
     if status == 404 or "notfound" in name:
         return "model_not_found"
-    if status == 400 or "badrequest" in name:
+    if status in (400, 422) or "badrequest" in name:
         return "invalid_request"
+    if status == 429 or "ratelimit" in name or "rate_limit" in name:
+        return "rate_limited"
     if "timeout" in name:
         return "timeout"
     if "connection" in name or "network" in name:
@@ -707,6 +777,12 @@ def _classify_connection_error(exc: BaseException) -> str:
 
 
 __all__ = [
+    "DEEPSEEK_DEFAULT_BASE_URL",
+    "DEEPSEEK_DEFAULT_MODEL",
+    "PROVIDER_DEFAULT_BASE_URLS",
+    "PROVIDER_DEFAULT_MODELS",
+    "PROVIDER_ENV_KEYS",
+    "PROVIDER_LABELS",
     "CredentialStore",
     "CredentialStoreError",
     "MemoryCredentialStore",
@@ -722,5 +798,7 @@ __all__ = [
     "build_chat_model",
     "create_credential_store",
     "default_config_path",
+    "effective_base_url",
+    "provider_env_key",
     "workspace_config_path",
 ]

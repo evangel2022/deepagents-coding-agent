@@ -16,8 +16,8 @@ $env:UV_CACHE_DIR = "$PWD\.uv-cache"
 uv run dca tui --cwd . --model openai:deepseek-chat
 ```
 
-不传 `--model` 也能进入 TUI；此时 `/model provider:model` 设置后再提交任务。
-真正执行仍需要对应 provider 的 API key。
+不传 `--model` 也能进入 TUI；先用 `/settings` 配置 profile，再用 `/model` 菜单选择。
+真正执行仍需要对应 provider 的 API key 和有效连接。
 
 ## 界面
 
@@ -67,7 +67,11 @@ uv run dca tui --cwd . --model openai:deepseek-chat
 | `/help` | 显示命令帮助 |
 | `/status` | 当前工作区、Session、Turn、模型、状态、权限 |
 | `/clear` | 只清空聊天显示；不删除 `.dca` 持久化 |
-| `/model [provider:model]` | 查看或设置下一轮模型；不验证 API key |
+| `/model` | 打开键盘模型选择菜单；Enter 切换，Esc 取消 |
+| `/model list` | 列出 profile、provider:model、key 是否配置 |
+| `/model test` | 对当前 profile 发起真实连接测试 |
+| `/model <profile>` | 切换到持久化 profile，创建真实模型实例 |
+| `/model <provider:model>` | 选择唯一匹配的持久化 profile |
 | `/allow <path>` | 明确增加一个允许写入的文件；用于新建文件或用户确认的目标 |
 | `/review` | 对最后一次真实 Diff 调用 `DiffReviewer` |
 | `/diff` | 打开实际 workspace Diff 查看器 |

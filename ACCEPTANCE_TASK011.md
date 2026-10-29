@@ -129,20 +129,20 @@ graph.stream(..., stream_mode=["messages", "values"])
 
 ```text
 uv run python -m pytest -q
-241 passed, exit 0
+250 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-241 passed, exit 0
+250 passed, exit 0
 coverage total: 87
 
 uv run ruff format --check src tests   -> exit 0
 uv run ruff check src tests            -> exit 0
-uv run mypy src                        -> 0 issues, 57 source files
+uv run mypy src                        -> 0 issues, 58 source files
 ```
 
 TUI 测试：
 
-- `tests/unit/test_tui.py`：18 个 Textual headless 测试；
+- `tests/unit/test_tui.py`：21 个 Textual headless 测试；
 - `tests/unit/test_tui_events.py`：3 个事件映射测试。
 
 实际覆盖：

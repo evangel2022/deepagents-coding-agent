@@ -152,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tui = sub.add_parser("tui", help="启动交互式 Textual TUI")
     tui.add_argument("--cwd", type=Path, default=None, help="工作区根目录（默认当前目录）")
-    tui.add_argument("--model", default=None, help="模型标识；也可启动后用 /model 设置")
+    tui.add_argument("--model", default=None, help="模型标识；也可用 /model 选择已持久化 profile")
     tui.add_argument(
         "--allow-file",
         action="append",

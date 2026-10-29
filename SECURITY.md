@@ -95,10 +95,12 @@ OS 进程存活探测、exactly-once。
 
 ### 0.5 模型 API Key 与配置边界
 
-- 普通配置 `%APPDATA%\dca\config.json` 只含 provider/model/URL/参数/credential_ref，
-  **不含 API key**。
+- 普通配置 `<workspace>\.dca\model-config.json`（TUI）或库级 `%APPDATA%\dca\config.json`
+  只含 provider/model/URL/参数/credential_ref，**不含 API key**。
 - Windows 使用 Credential Manager（`CredWriteW/CredReadW`）；后端不可用时拒绝保存，
   不回退为明文。
+- 无 `credential_ref` 时允许 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 进程环境变量回退；
+  env key 不写入配置，但同一用户/进程环境可能读取它。
 - API key 不显示在 TUI（password 输入），不写入事件/日志/错误；连接错误用
   `redact_text` 并额外替换完整 key。
 - 同一 Windows 用户账户下的其他程序仍可能访问该凭据，Credential Manager 不是

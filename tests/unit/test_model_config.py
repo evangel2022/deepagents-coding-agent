@@ -10,6 +10,9 @@ from tests.support import ScriptedModel
 
 from dca.errors import UsageError
 from dca.model_config import (
+    DEEPSEEK_DEFAULT_BASE_URL,
+    DEEPSEEK_DEFAULT_MODEL,
+    SUPPORTED_PROVIDERS,
     CredentialStoreError,
     MemoryCredentialStore,
     ModelConfigError,
@@ -19,6 +22,8 @@ from dca.model_config import (
     ResolvedModel,
     UnavailableCredentialStore,
     build_chat_model,
+    effective_base_url,
+    provider_env_key,
     select_startup_model,
 )
 from dca.services.workspace import WorkspaceService
@@ -238,6 +243,76 @@ def test_real_chat_model_receives_base_url_and_params() -> None:
     assert model.request_timeout == 12
 
 
+def test_deepseek_provider_defaults_and_factory() -> None:
+    assert "deepseek" in SUPPORTED_PROVIDERS
+    assert DEEPSEEK_DEFAULT_MODEL == "deepseek-flash"
+    assert DEEPSEEK_DEFAULT_BASE_URL == "https://api.deepseek.com"
+    assert provider_env_key("deepseek") == "DEEPSEEK_API_KEY"
+    profile = ModelProfile(
+        name="deepseek",
+        provider="deepseek",
+        model_name=DEEPSEEK_DEFAULT_MODEL,
+        base_url="",
+        temperature=0.2,
+        max_output_tokens=99,
+        timeout_s=12,
+    )
+    assert effective_base_url(profile) == DEEPSEEK_DEFAULT_BASE_URL
+    model = build_chat_model(ResolvedModel(profile, "not-a-real-key"))
+    assert model.model_name == "deepseek-flash"
+    assert model.openai_api_base == "https://api.deepseek.com"
+    assert model.use_responses_api is False
+    assert model.reasoning_effort == "none"
+    payload = model._get_request_payload([{"role": "user", "content": "hi"}])
+    assert payload["reasoning_effort"] == "none"
+    assert payload["extra_body"]["max_tokens"] == 99
+    assert "max_completion_tokens" not in payload
+
+
+def test_deepseek_rejects_documented_token_overflow() -> None:
+    profile = ModelProfile(
+        name="deepseek",
+        provider="deepseek",
+        model_name="deepseek-flash",
+        max_output_tokens=393_217,
+    )
+    with pytest.raises(ModelConfigError) as exc:
+        profile.validate()
+    assert exc.value.error_type == "invalid_max_tokens"
+
+
+def test_deepseek_env_key_is_not_persisted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "env-secret-not-in-config")
+    path = tmp_path / "config.json"
+    service = ModelConfigService(ModelConfigStore(path), MemoryCredentialStore())
+    service.save_profile(
+        ModelProfile(name="default", provider="deepseek", model_name="deepseek-flash"),
+        api_key=None,
+    )
+    assert service.resolve("default").api_key == "env-secret-not-in-config"
+    assert service.snapshot()["profiles"]["default"]["has_api_key"] is True
+    assert "env-secret-not-in-config" not in path.read_text(encoding="utf-8")
+
+
+def test_deepseek_env_key_does_not_mask_missing_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "env-secret")
+    path = tmp_path / "config.json"
+    credentials = MemoryCredentialStore()
+    service = ModelConfigService(ModelConfigStore(path), credentials)
+    service.save_profile(
+        ModelProfile(name="default", provider="deepseek", model_name="deepseek-flash"),
+        api_key="stored-secret",
+    )
+    loaded = service.load()
+    assert loaded.profiles["default"].credential_ref
+    credentials.delete(loaded.profiles["default"].credential_ref)
+    with pytest.raises(ModelConfigError) as exc:
+        service.resolve("default")
+    assert exc.value.error_type == "credential_missing"
+
+
 def test_connection_success_failure_and_timeout(tmp_path: Path) -> None:
     class FakeModel:
         def __init__(self, exc: Exception | None = None) -> None:
@@ -307,6 +382,24 @@ def test_startup_priority_and_missing_key(tmp_path: Path) -> None:
         select_startup_model(service, explicit_model=None, env_model="env:z")
 
 
+def test_controller_selector_switches_provider_model(tmp_path: Path) -> None:
+    service = ModelConfigService(
+        ModelConfigStore(tmp_path / "config.json"),
+        MemoryCredentialStore(),
+        model_factory=lambda _resolved: object(),
+    )
+    service.save_profile(
+        ModelProfile(name="ds", provider="deepseek", model_name="deepseek-flash"),
+        api_key="test-key",
+    )
+    controller = TuiController(
+        WorkspaceService(tmp_path), "old:model", max_repairs=0, model_config=service
+    )
+    assert controller.select_model("deepseek:deepseek-flash") == "ds"
+    assert controller.model_label == "deepseek:deepseek-flash"
+    assert service.load().active_profile == "ds"
+
+
 def test_apply_profile_failure_keeps_old_model_and_busy_rejects_switch(
     tmp_path: Path,
 ) -> None:
@@ -332,7 +425,7 @@ def test_apply_profile_failure_keeps_old_model_and_busy_rejects_switch(
     assert controller.active_profile == ""
     controller._busy = True
     with pytest.raises(UsageError):
-        controller.set_model("other:model")
+        controller.apply_profile("default")
     with pytest.raises(UsageError):
         controller.apply_profile("default")
 

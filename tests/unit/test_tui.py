@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 from tests.support import AllowAll, ScriptedModel
-from textual.widgets import Input
+from textual.widgets import Input, Select
 
 from dca.model_config import (
     MemoryCredentialStore,
@@ -20,6 +20,7 @@ from dca.tui.app import DcaTuiApp, DiffScreen
 from dca.tui.approval import ApprovalScreen
 from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
+from dca.tui.model_menu import ModelMenuScreen
 from dca.tui.settings import SettingsScreen
 from dca.workflow import WorkflowStatus
 
@@ -600,6 +601,118 @@ async def test_tui_slash_permissions_and_model(tmp_path: Path) -> None:
         await pilot.pause()
         transcript = "\n".join(app.query_one("#chat").transcript)
         assert "security_level=L1 strict-approval" in transcript
-        assert controller.model_label == "new:model"
+        assert "模型配置服务不可用" in transcript
+        assert controller.model_label == "old:model"
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_tui_settings_deepseek_defaults(tmp_path: Path) -> None:
+    service = ModelConfigService(
+        ModelConfigStore(tmp_path / "config.json"),
+        MemoryCredentialStore(),
+        model_factory=lambda _resolved: object(),
+    )
+    controller = TuiController(
+        WorkspaceService(tmp_path), None, max_repairs=0, model_config=service
+    )
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/settings"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        screen = app.screen
+        screen.query_one("#provider", Select).value = "deepseek"
+        await pilot.pause()
+        assert screen.query_one("#base-url", Input).value == "https://api.deepseek.com"
+        assert screen.query_one("#model", Input).value == "deepseek-flash"
+        screen.query_one("#api-key", Input).value = "test-key"
+        await pilot.click("#save")
+        await pilot.pause()
+        assert controller.model_label == "deepseek:deepseek-flash"
+        assert service.load().profiles["default"].provider == "deepseek"
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_tui_model_menu_cancel_does_not_switch(tmp_path: Path) -> None:
+    service = ModelConfigService(
+        ModelConfigStore(tmp_path / "config.json"),
+        MemoryCredentialStore(),
+        model_factory=lambda _resolved: object(),
+    )
+    service.save_profile(
+        ModelProfile(name="ds", provider="deepseek", model_name="deepseek-flash"),
+        api_key="test-key",
+    )
+    controller = TuiController(
+        WorkspaceService(tmp_path), "old:model", max_repairs=0, model_config=service
+    )
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/model"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelMenuScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelMenuScreen)
+        assert controller.model_label == "old:model"
+        assert controller.active_profile == ""
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_tui_model_menu_switches_real_profile(tmp_path: Path) -> None:
+    service = ModelConfigService(
+        ModelConfigStore(tmp_path / "config.json"),
+        MemoryCredentialStore(),
+        model_factory=lambda _resolved: object(),
+    )
+    service.save_profile(
+        ModelProfile(
+            name="deepseek-dev",
+            provider="deepseek",
+            model_name="deepseek-flash",
+            base_url="",
+            temperature=0.2,
+        ),
+        api_key="test-key",
+    )
+    service.save_profile(
+        ModelProfile(
+            name="other",
+            provider="openai",
+            model_name="gpt-test",
+            base_url="https://example.invalid/v1",
+        ),
+        api_key="test-key",
+        make_active=False,
+    )
+    controller = TuiController(
+        WorkspaceService(tmp_path), "old:model", max_repairs=0, model_config=service
+    )
+    app = DcaTuiApp(controller)
+    async with app.run_test() as pilot:
+        composer = app.query_one("#composer")
+        composer.focus()
+        composer.text = "/model"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelMenuScreen)
+        await pilot.press("down", "enter")
+        await pilot.pause()
+        assert controller.active_profile == "other"
+        assert controller.model_label == "openai:gpt-test"
+        assert service.load().active_profile == "other"
+        assert service.get_profile("deepseek-dev").model_name == "deepseek-flash"
         await pilot.press("ctrl+q")
         await pilot.pause()

@@ -275,6 +275,34 @@ CLI 还向 stderr 输出 `[workflow] planning/planned/modifying/reviewing/verify
 可退出沙箱/切到完整权限，或显式设置 `DCA_CONFIG_HOME` 到可写目录。
 配置文件本身不含凭据；API Key 仍只应在 Windows Credential Manager 中。
 
+### 5.7 DeepSeek Provider
+
+DeepSeek 使用官方 OpenAI-compatible Chat Completions：
+
+- Provider ID：`deepseek`
+- Base URL：`https://api.deepseek.com`
+- 默认模型：`deepseek-flash`
+- 其他官方模型 ID（手输）：`deepseek-v4-pro`
+- 环境变量回退：`DEEPSEEK_API_KEY`（不会写入普通配置）
+
+TUI：
+
+```text
+/settings   Provider 选 DeepSeek；空 Base URL/Model 会填默认值
+/model      打开键盘模型菜单
+/model list 查看 profile、provider:model、key 状态
+/model test 真实网络连接测试
+```
+
+实现固定使用 `ChatOpenAI(..., use_responses_api=False, reasoning_effort="none")`，
+即关闭 thinking；本仓库尚未验证 DeepSeek thinking + tool-call 的
+`reasoning_content` 回传协议。本机 loopback HTTP 已验证请求构造和响应解析；
+真实 DeepSeek 服务/API Key/工具调用未验证。
+
+官方文档：<https://api-docs.deepseek.com/>、
+<https://api-docs.deepseek.com/guides/thinking_mode/>。
+详见 [docs/MODEL_CONFIG.md](docs/MODEL_CONFIG.md)。
+
 
 
 ---
@@ -327,14 +355,15 @@ timeout_s = 600
 [ACCEPTANCE_TASK009.md](ACCEPTANCE_TASK009.md)；Task 010 CLI 端到端验收见
 [ACCEPTANCE_TASK010.md](ACCEPTANCE_TASK010.md)；Task 011 TUI 验收见
 [ACCEPTANCE_TASK011.md](ACCEPTANCE_TASK011.md)；Task 012 模型配置验收见
-[ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)。
+[ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)；Task 013 DeepSeek/TUI 模型选择见
+[ACCEPTANCE_TASK013.md](ACCEPTANCE_TASK013.md)。
 
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 241 passed, exit 0
+# 250 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
@@ -347,7 +376,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 57 source files
+# Success: no issues found in 58 source files
 ```
 
 覆盖的验收场景：
@@ -373,6 +402,7 @@ uv run mypy src
 | Task 010 CLI 端到端验收 | `tests/e2e/test_task010_acceptance.py`、`test_task010_failures.py` |
 | Task 011 TUI | `tests/unit/test_tui.py`、`tests/unit/test_tui_events.py` |
 | Task 012 模型配置 | `tests/unit/test_model_config.py`、`tests/e2e/test_task012_settings_flow.py` |
+| Task 013 DeepSeek | `tests/e2e/test_task013_deepseek_local.py`、`tests/unit/test_model_config.py` |
 | 代码库检索评测（10 任务） | `evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json` |
 | 审计打码/完整 Diff 不入日志 | `tests/unit/test_events.py`、`test_session.py` |
 | Shell 越权边界（证明无 OS 隔离） | `tests/unit/test_execution.py::test_shell_is_not_an_os_sandbox` |
@@ -449,7 +479,7 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 241 个测试、覆盖率 86%。
+- 250 个测试、覆盖率 86%。
 
 ### 未实现（明确边界）
 

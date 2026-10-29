@@ -15,7 +15,7 @@
 **已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 241 passed，覆盖率 86%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 250 passed，覆盖率 86%。
 
 与本文设计基线的差异：
 
@@ -304,14 +304,16 @@ class ExecutionService(Protocol):
 |---|---|
 | **职责** | profile 持久化、Windows Credential Manager key、模型参数校验、模型实例创建、连接测试 |
 | **不负责** | 不执行工具、不写工作区、不把 key 写入普通配置或日志 |
-| **配置** | `%APPDATA%\dca\config.json`（仅非秘密字段 + credential_ref） |
-| **凭据** | `advapi32.CredWriteW/CredReadW`，没有明文回退 |
+| **配置** | TUI：`<workspace>\.dca\model-config.json`；库级默认 `%APPDATA%\dca\config.json` |
+| **Provider** | `openai`、`openai-compatible`、`deepseek`（OpenAI-compatible Chat Completions） |
+| **凭据** | `advapi32.CredWriteW/CredReadW`，没有明文回退；无 credential_ref 时可用 provider env |
 | **优先级** | 显式 `--model` > 持久化 active profile > `DCA_MODEL` > 未配置 |
 | **切换** | 保存成功且 `build_chat_model` 成功后才切换；旧模型保留在失败路径 |
+| **菜单** | `ModelMenuScreen` 只展示非秘密 profile；Enter 切换到真实模型实例，Esc 取消 |
 | **失败** | 配置损坏/凭据缺失/后端不可用/参数不支持均显式报错 |
 
-代码：`src/dca/model_config.py`、`src/dca/tui/settings.py`；
-文档：`docs/MODEL_CONFIG.md`。
+代码：`src/dca/model_config.py`、`src/dca/tui/settings.py`、`src/dca/tui/model_menu.py`；
+文档：`docs/MODEL_CONFIG.md`、`docs/TUI.md`。
 
 ---
 

@@ -24,6 +24,7 @@ from dca.events.redact import redact_text
 from dca.tui.approval import TuiApprovalHandler
 from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
+from dca.tui.model_menu import ModelMenuScreen
 from dca.tui.settings import SettingsScreen
 
 CSS = """
@@ -448,18 +449,47 @@ class DcaTuiApp(App[None]):
         elif command == "/model":
             if argument == "test":
                 self._test_model_connection()
+            elif argument == "list":
+                try:
+                    entries = self.controller.model_entries()
+                except Exception as exc:  # noqa: BLE001
+                    chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+                    return
+                chat.system(f"当前模型: {self.controller.model_label}")
+                if not entries:
+                    chat.system("未配置模型；使用 /settings 配置 DeepSeek/OpenAI。")
+                for entry in entries:
+                    marker = "●" if entry.get("current") or entry.get("active") else " "
+                    key_state = "已配置 key（未验证）" if entry.get("has_api_key") else "未配置 key"
+                    chat.system(
+                        f"{marker} {entry['name']}  "
+                        f"{entry.get('provider_label', entry['provider'])}:"
+                        f"{entry['model_name']}  [{key_state}]"
+                    )
             elif argument:
                 if self._busy:
                     chat.error("任务执行中不能切换模型。")
                 else:
                     try:
-                        self.controller.set_model(argument)
+                        selected = self.controller.select_model(argument)
                     except Exception as exc:  # noqa: BLE001
-                        chat.error(f"{type(exc).__name__}: {exc}")
+                        chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
                     else:
-                        chat.system(f"模型已设置为 {self.controller.model_label}")
+                        chat.system(
+                            f"模型已切换为 profile {selected}: {self.controller.model_label}"
+                        )
+            elif self._busy:
+                chat.error("任务执行中不能切换模型。")
             else:
-                chat.system(f"当前模型: {self.controller.model_label}")
+                try:
+                    entries = self.controller.model_entries()
+                except Exception as exc:  # noqa: BLE001
+                    chat.error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+                    return
+                self.push_screen(
+                    ModelMenuScreen(entries, self.controller.active_profile),
+                    self._model_menu_done,
+                )
         elif command == "/settings":
             self._open_settings()
         elif command == "/review":
@@ -533,6 +563,22 @@ class DcaTuiApp(App[None]):
             self.query_one("#chat", ChatLog).system(
                 f"设置已保存；活动模型: {self.controller.model_label}",
                 style="green",
+            )
+        self._update_status()
+
+    def _model_menu_done(self, selected: str | None) -> None:
+        if not selected:
+            return
+        if selected == "__settings__":
+            self._open_settings()
+            return
+        try:
+            self.controller.select_model(selected)
+        except Exception as exc:  # noqa: BLE001
+            self.query_one("#chat", ChatLog).error(f"{type(exc).__name__}: {redact_text(str(exc))}")
+        else:
+            self.query_one("#chat", ChatLog).system(
+                f"模型已切换: {self.controller.model_label}", style="green"
             )
         self._update_status()
 

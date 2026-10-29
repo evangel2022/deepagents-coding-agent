@@ -139,11 +139,11 @@ ChatOpenAI(
 
 ```text
 .\.venv\Scripts\python.exe -m pytest -q
-241 passed, 0 skipped, exit 0
+250 passed, 0 skipped, exit 0
 
 coverage total: 86
 ruff format/check: exit 0
-mypy: 0 issues in 57 source files
+mypy: 0 issues in 58 source files
 ```
 
 模型配置测试：

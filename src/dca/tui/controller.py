@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 
 from dca.config import DEFAULT_MAX_STEPS, DEFAULT_SESSION_TIMEOUT_S
 from dca.errors import DcaError, UsageError
-from dca.model_config import ModelConfigError, ModelConfigService
+from dca.model_config import PROVIDER_LABELS, ModelConfigError, ModelConfigService
 from dca.services.permission import ApprovalHandler
 from dca.services.policy import Policy, PolicyError
 from dca.services.workspace import WorkspaceService
@@ -110,15 +111,6 @@ class TuiController:
         if self._event_handler is not None:
             self._event_handler(event)
 
-    def set_model(self, model: str) -> None:
-        if self._busy:
-            raise UsageError("任务执行中不能切换模型", error_type="busy")
-        self.model = model.strip() or None
-        self._model_display = None
-        self.active_profile = ""
-        self._state = "idle"
-        self._dispatch(TuiEvent(TuiEventKind.STATUS, "model updated"))
-
     def apply_profile(self, name: str) -> None:
         """Create and activate a real model instance from a persisted profile.
 
@@ -135,6 +127,66 @@ class TuiController:
         self._model_display = f"{profile.provider}:{profile.model_name}"
         self._state = "idle"
         self._dispatch(TuiEvent(TuiEventKind.STATUS, f"active profile: {name}"))
+
+    def model_entries(self) -> list[dict[str, Any]]:
+        """Return non-secret rows for the TUI model menu."""
+        if self.model_config is None:
+            return []
+        config = self.model_config.load()
+        snapshot = self.model_config.snapshot()
+        profiles = snapshot.get("profiles", {})
+        entries: list[dict[str, Any]] = []
+        for name, profile in config.profiles.items():
+            public = profiles.get(name, {}) if isinstance(profiles, dict) else {}
+            entries.append(
+                {
+                    "name": name,
+                    "provider": profile.provider,
+                    "provider_label": PROVIDER_LABELS.get(profile.provider, profile.provider),
+                    "model_name": profile.model_name,
+                    "has_api_key": bool(public.get("has_api_key", False)),
+                    "active": name == config.active_profile,
+                    "current": name == self.active_profile,
+                }
+            )
+        return entries
+
+    def select_model(self, selector: str) -> str:
+        """Switch to a persisted profile by name or provider:model selector.
+
+        This creates a real model instance; it never just changes a display string.
+        """
+        if self._busy:
+            raise UsageError("任务执行中不能切换模型", error_type="busy")
+        if self.model_config is None:
+            raise ModelConfigError("模型配置服务不可用", error_type="model_config_unavailable")
+        value = selector.strip()
+        if not value:
+            raise UsageError("模型选择不能为空", error_type="empty_model")
+        config = self.model_config.load()
+        target = value if value in config.profiles else ""
+        if not target and ":" in value:
+            matches = [
+                name
+                for name, profile in config.profiles.items()
+                if f"{profile.provider}:{profile.model_name}" == value
+            ]
+            if len(matches) == 1:
+                target = matches[0]
+            elif len(matches) > 1:
+                raise ModelConfigError(
+                    f"选择器 {value!r} 对应多个 profile，请使用 profile 名",
+                    error_type="ambiguous_model",
+                )
+        if not target:
+            raise ModelConfigError(
+                f"没有匹配的模型 profile: {value!r}；请先用 /settings 配置",
+                error_type="profile_not_found",
+            )
+        self.apply_profile(target)
+        self.model_config.set_active(target)
+        self.active_profile = target
+        return target
 
     def settings_snapshot(self) -> dict[str, object]:
         if self.model_config is None:

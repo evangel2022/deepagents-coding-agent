@@ -12,7 +12,7 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 241 passed（0 skipped）
+摘要: 250 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
@@ -27,7 +27,7 @@
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 57 source files）
+退出码: 0（Success: no issues found in 58 source files）
 ```
 
 Agent 测试大部分使用临时工作区与脚本化 fake model；**未调用外部模型 provider**。
@@ -145,6 +145,17 @@ Task 012 模型配置测试：
   并扫描配置、transcript、临时文件确认 dummy key 未泄露。
 - `tests/unit/test_tui.py` 的 settings 测试：`/settings` 保存/取消、密钥不落配置、
   `/model test`、清除密钥二次确认、保存后真实切换模型实例、切换失败保留旧模型。
+
+Task 013 DeepSeek / 模型菜单测试：
+
+- `tests/unit/test_model_config.py`：DeepSeek provider 默认 Base URL/model、
+  `deepseek-flash` 工厂、`reasoning_effort=none`、`max_tokens`、env key 回退、
+  有 credential_ref 时不静默改 env、provider:model selector。
+- `tests/e2e/test_task013_deepseek_local.py`：本机 loopback OpenAI-compatible HTTP，
+  真实 ChatOpenAI 请求；验证路径、model、Authorization 存在、`reasoning_effort`、
+  `max_tokens`，并确认 dummy key 不在请求记录中。**不是真实 DeepSeek 服务。**
+- `tests/unit/test_tui.py`：DeepSeek `/settings` 默认值、键盘模型菜单 Enter/Esc、
+  切换后真实 model label 与 active profile、无匹配 profile 时保留旧模型。
 
 代码库理解测试：
 
@@ -385,7 +396,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  241 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+摘要:  250 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
       OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 

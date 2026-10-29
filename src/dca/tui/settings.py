@@ -15,6 +15,9 @@ from dca.errors import DcaError
 from dca.events.redact import redact_text
 from dca.model_config import (
     DEFAULT_PROFILE,
+    PROVIDER_DEFAULT_BASE_URLS,
+    PROVIDER_DEFAULT_MODELS,
+    PROVIDER_LABELS,
     SUPPORTED_PROVIDERS,
     ModelConfigService,
     ModelProfile,
@@ -51,7 +54,7 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
                 yield Input(value=profile.name, id="profile")
                 yield Static("Provider", classes="settings-label")
                 yield Select(
-                    [(name, name) for name in SUPPORTED_PROVIDERS],
+                    [(PROVIDER_LABELS[name], name) for name in SUPPORTED_PROVIDERS],
                     value=profile.provider,
                     allow_blank=False,
                     id="provider",
@@ -119,6 +122,19 @@ class SettingsScreen(ModalScreen[dict[str, Any]]):
         self.query_one("#settings-status", Static).update(redact_text(text))
         if error:
             self.query_one("#settings-status", Static).styles.color = "red"
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "provider":
+            return
+        provider = str(event.value)
+        base_input = self.query_one("#base-url", Input)
+        model_input = self.query_one("#model", Input)
+        default_url = PROVIDER_DEFAULT_BASE_URLS.get(provider, "")
+        if default_url and not base_input.value.strip():
+            base_input.value = default_url
+        default_model = PROVIDER_DEFAULT_MODELS.get(provider, "")
+        if default_model and not model_input.value.strip():
+            model_input.value = default_model
 
     @staticmethod
     def _error_text(exc: BaseException) -> str:

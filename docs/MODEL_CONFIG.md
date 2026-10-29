@@ -46,9 +46,9 @@ traceback 把 key 暴露到屏幕，但无法清除已经写入终端历史/截�
   "active_profile": "default",
   "profiles": {
     "default": {
-      "provider": "openai",
-      "model_name": "gpt-5",
-      "base_url": "https://api.openai.com/v1",
+      "provider": "deepseek",
+      "model_name": "deepseek-flash",
+      "base_url": "https://api.deepseek.com",
       "temperature": 0.2,
       "max_output_tokens": 4096,
       "timeout_s": 120,
@@ -75,22 +75,27 @@ Generic，目标名前缀 `DCA/model/`。使用当前 Windows 用户的凭据库
 
 ```text
 /settings         打开模型设置面板
-/model            查看当前模型
+/model            打开键盘模型选择菜单；Esc 取消
+/model list       列出 profile、provider:model、key 状态
 /model test       对当前持久化 profile 发起真实网络请求
-/model provider:model
-                  仅切换本会话模型字符串（旧兼容路径）
+/model <profile>  切换到持久化 profile，并创建真实模型实例
+/model deepseek:deepseek-flash
+                  按 provider:model 选择唯一匹配的持久化 profile
 ```
 
 设置面板字段：
 
 - Profile name
-- Provider：`openai` / `openai-compatible`
+- Provider：`openai` / `openai-compatible` / `deepseek`
 - API Base URL
 - Model ID
 - API Key（password 输入；空白表示保留已有 key）
 - Temperature
 - Max output tokens
 - Request timeout
+
+选择 `deepseek` 时，表单会把空的 Base URL 填为 `https://api.deepseek.com`，
+把空的 Model ID 填为 `deepseek-flash`；仍可手工覆盖。
 
 Save 会先写凭据并原子替换普通配置，再创建新的 `ChatOpenAI` 实例并切换活动模型。
 创建失败时保留旧模型实例。
@@ -113,10 +118,53 @@ TUI 启动时：
 4. 无模型，进入 TUI 后用 `/settings` 配置。
 
 如果持久化 profile 存在但没有可用 key，会报错并提示 `/settings`，不会静默改用其他
-环境凭据。
+环境凭据。没有 `credential_ref` 时，`DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 可作为
+**进程环境变量**回退来源；环境变量不会被写入普通配置。
 
-`/model` 设置的字符串只影响下一轮 Session；`/settings` 保存成功后创建新模型实例，
-下一轮任务使用新实例。正在运行的任务不会被静默切换；busy 时设置/切换会被拒绝。
+`/model` 选择持久化 profile 后创建真实模型实例，下一轮任务使用新实例；不是只改
+UI 字符串。正在运行的任务不会被静默切换；busy 时设置/切换会被拒绝。
+
+## DeepSeek Provider
+
+依据官方文档（2026-10-29 抓取）：
+
+- Base URL：`https://api.deepseek.com`
+- Chat Completions 路径：`/chat/completions`
+- 官方模型 ID：`deepseek-flash`、`deepseek-v4-pro`
+- API Key：`DEEPSEEK_API_KEY`
+- 官方文档：<https://api-docs.deepseek.com/>、
+  <https://api-docs.deepseek.com/guides/thinking_mode/>、
+  <https://api-docs.deepseek.com/quick_start/error_codes>
+
+实现：
+
+```python
+ChatOpenAI(
+    model=profile.model_name,          # 默认 deepseek-flash
+    api_key=...,
+    base_url="https://api.deepseek.com",
+    temperature=...,
+    timeout=...,
+    streaming=True,
+    use_responses_api=False,
+    reasoning_effort="none",          # 关闭 thinking
+)
+```
+
+参数说明：
+
+- `max_output_tokens` 通过 `extra_body={"max_tokens": ...}` 发送，匹配 DeepSeek
+  Chat Completions 文档；上限 393216；
+- `temperature` 在关闭 thinking 后按官方文档生效；
+- 当前 **不暴露** `thinking` / `reasoning_effort` UI；
+- 当前默认关闭 thinking：DeepSeek 文档说明 thinking + tools 需要把
+  `reasoning_content` 在后续请求中完整回传；本仓库尚未验证 LangChain 是否满足
+  该协议，因此不声称 DeepSeek thinking/tool-call 组合已经可用；
+- `deepseek-v4-pro` 可通过 Model ID 手动输入，但未作为默认模型验证。
+
+**已验证**：本机 loopback OpenAI-compatible HTTP 测试验证了 URL、Authorization
+存在、请求 model、`reasoning_effort=none`、`max_tokens` 和响应解析。
+**未验证**：真实 DeepSeek 服务、真实 API Key、真实工具调用、thinking 模式。
 
 ## 连接测试
 
@@ -126,26 +174,30 @@ TUI 启动时：
 - 从 Credential Manager 读取 key；
 - 真正创建 `ChatOpenAI`；
 - 调用 `invoke("Reply with exactly: OK")`，发生真实网络请求；
-- 按认证失败、模型不存在、参数错误、超时、连接失败、服务端错误分类；
+- 按认证失败、余额不足（402）、模型不存在、参数错误（400/422）、限流（429）、
+  超时、连接失败、服务端错误分类；
 - 错误文本经过 `redact_text`，不显示 key；
 - 不把“创建对象成功”称为连接成功。
 
-测试使用 fake model 验证成功/失败/超时路径；真实 provider 连接未在本环境执行。
+测试使用 fake model 验证成功/失败/超时路径，并用本机 loopback HTTP 验证了
+DeepSeek 请求构造；真实 DeepSeek 连接未在本环境执行。
 
 ## 模型参数映射
 
-当前只实现 `openai` / `openai-compatible`（`langchain-openai`）：
+当前实现 `openai` / `openai-compatible` / `deepseek`（`langchain-openai`）：
 
 ```text
 temperature            -> ChatOpenAI(temperature=...)
-max_output_tokens      -> ChatOpenAI(max_completion_tokens=...)
+max_output_tokens      -> OpenAI/ChatOpenAI(max_completion_tokens=...)
+                          DeepSeek: extra_body.max_tokens
 timeout_s              -> ChatOpenAI(timeout=...)
 base_url               -> ChatOpenAI(base_url=...)
 API key                 -> ChatOpenAI(api_key=...)
 ```
 
-不同 provider/模型可能不支持最大输出 token 或 temperature；当前只接受 openai 适配器，
-不假装支持其他 provider 的参数。`max_output_tokens` 留空表示不传。
+DeepSeek 的 `reasoning_effort=none` 是固定策略，不暴露 thinking 开关。
+不同 provider/模型可能不支持相同参数；DeepSeek 的上限和 thinking 约束已显式校验，
+不会静默伪造成功。`max_output_tokens` 留空表示不传。
 
 ## 旧明文配置
 
