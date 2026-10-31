@@ -129,15 +129,15 @@ graph.stream(..., stream_mode=["messages", "values"])
 
 ```text
 uv run python -m pytest -q
-277 passed, exit 0
+294 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-277 passed, exit 0
+294 passed, exit 0
 coverage total: 87
 
 uv run ruff format --check src tests   -> exit 0
 uv run ruff check src tests            -> exit 0
-uv run mypy src                        -> 0 issues, 65 source files
+uv run mypy src                        -> 0 issues, 67 source files
 ```
 
 TUI 测试：

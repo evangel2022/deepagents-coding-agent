@@ -27,6 +27,7 @@ from dca.tui.controller import TuiController
 from dca.tui.events import TuiEvent, TuiEventKind
 from dca.tui.model_menu import ModelMenuScreen
 from dca.tui.settings import SettingsScreen
+from dca.tui.task_monitor import TaskMonitorScreen
 from dca.tui.workspace_menu import WorkspaceScreen
 
 CSS = """
@@ -134,6 +135,56 @@ WorkspaceScreen {
 
 DirectoryBrowserScreen {
     align: center middle;
+}
+
+TaskMonitorScreen {
+    align: center middle;
+}
+
+#task-monitor-dialog {
+    width: 95%;
+    height: 90%;
+    padding: 1 2;
+    border: thick $accent;
+    background: $surface;
+}
+
+#task-monitor-title {
+    text-style: bold;
+    color: $accent;
+}
+
+#task-monitor-body {
+    height: 1fr;
+    margin: 1 0;
+}
+
+#monitor-summary {
+    height: auto;
+    min-height: 2;
+    margin: 1 0;
+}
+
+#monitor-tasks {
+    height: 12;
+    margin-bottom: 1;
+}
+
+#monitor-detail,
+#monitor-agents,
+#monitor-resources {
+    height: auto;
+    min-height: 2;
+    margin-bottom: 1;
+}
+
+#monitor-events {
+    height: 8;
+    border: round $primary;
+}
+
+#task-monitor-buttons {
+    height: auto;
 }
 
 #settings-dialog {
@@ -410,6 +461,24 @@ class DcaTuiApp(App[None]):
                 "工作区配置提示: " + redact_text(str(self.controller.workspace_config_error)),
                 style="yellow",
             )
+        try:
+            recovery = self.controller.recovery_summary()
+        except Exception as exc:  # noqa: BLE001
+            chat.system(f"多 Agent 恢复读取失败: {type(exc).__name__}: {exc}", style="yellow")
+        else:
+            if not recovery.empty:
+                chat.system(
+                    "未完成任务恢复: "
+                    f"plans={len(recovery.plans)} interrupted={len(recovery.interrupted)} "
+                    f"needs_review={len(recovery.needs_review)} "
+                    f"blocked={len(recovery.blocked)}",
+                    style="yellow",
+                )
+                if recovery.workspace_missing:
+                    chat.system(
+                        "有历史任务的工作区不存在；未自动切换目录，请用 /workspace 处理。",
+                        style="red",
+                    )
         chat.system("输入 /help 查看命令；Enter 提交；Ctrl+C 取消当前任务。")
 
     def _from_worker(self, event: TuiEvent) -> None:
@@ -585,6 +654,7 @@ class DcaTuiApp(App[None]):
                 "/workspace 查看/切换工作区（工作区绑定下一次任务）\n"
                 "/team <task> 运行受控多 Agent 计划（Research/Coding/Test/Review）\n"
                 "/tasks 查看最近多 Agent 任务状态\n"
+                "/monitor 打开任务监控中心\n"
                 "/review 用真实 DiffReviewer 审查最后一次修改\n"
                 "/diff 查看实际 workspace Diff\n"
                 "/permissions 查看当前真实权限策略\n"
@@ -696,6 +766,8 @@ class DcaTuiApp(App[None]):
                 self._start_team(argument)
         elif command == "/tasks":
             chat.system(self.controller.team_summary())
+        elif command == "/monitor":
+            self.push_screen(TaskMonitorScreen(self.controller))
         elif command == "/cancel":
             self.action_cancel_or_hint()
         elif command == "/quit":

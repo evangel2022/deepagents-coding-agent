@@ -10,7 +10,7 @@ from __future__ import annotations
 import shutil
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -30,11 +30,16 @@ from dca.multiagent.coordinator import (
     decompose_minimal,
 )
 from dca.multiagent.executor import SessionSubTaskExecutor
+from dca.multiagent.registry import AgentRegistry, default_registry
+from dca.multiagent.resources import ResourceManager
+from dca.multiagent.store import RecoverySummary, TaskPlanRecord, TaskStore
+from dca.multiagent.worktree import WorktreeManager
 from dca.services.permission import ApprovalHandler
 from dca.services.policy import Policy, PolicyError
 from dca.services.workspace import WorkspaceService
 from dca.session import SessionConfig, SessionService
 from dca.tui.events import TuiEvent, TuiEventKind, TuiEventSink
+from dca.tui.task_monitor import MonitorSnapshot
 from dca.workflow import (
     CodeChangeWorkflow,
     DiffReviewer,
@@ -99,6 +104,15 @@ class TuiController:
         self.last_review: ReviewResult | None = None
         self.last_team: MultiAgentReport | None = None
         self._team_coordinator: MultiAgentCoordinator | None = None
+        self._team_store: TaskStore | None = None
+        self._worktree_manager: WorktreeManager | None = None
+        self.agent_registry: AgentRegistry = default_registry()
+        self.resources = ResourceManager(
+            max_concurrency=2,
+            max_read_concurrency=2,
+            max_write_concurrency=1,
+            on_event=self._on_resource_event,
+        )
         self._busy = False
         self._state = "idle"
         self._event_handler: Callable[[TuiEvent], None] | None = None
@@ -149,6 +163,8 @@ class TuiController:
         candidate = self.workspace_manager.switch(path, create=create)
         self.workspace = self.workspace_manager.current
         self.lifecycle = next_lifecycle
+        self._team_store = None
+        self._worktree_manager = None
         if self.model_config is not None:
             source = self.model_config.store.path
             target = workspace_config_path(self.workspace.root)
@@ -370,6 +386,49 @@ class TuiController:
         finally:
             self._busy = False
 
+    def _on_resource_event(self, event: object) -> None:
+        store = self._team_store
+        if store is None:
+            return
+        plan_id = getattr(event, "plan_id", "")
+        task_id = getattr(event, "task_id", "")
+        if not plan_id or not task_id:
+            return
+        store.append_event(
+            plan_id=plan_id,
+            task_id=task_id,
+            event_type=str(getattr(event, "event_type", "resource_event")),
+            payload={
+                "agent_id": getattr(event, "agent_id", ""),
+                "workspace_id": getattr(event, "workspace_id", ""),
+                "write": bool(getattr(event, "write", False)),
+                "timestamp": getattr(event, "timestamp", ""),
+                "detail": getattr(event, "payload", {}),
+            },
+        )
+
+    def monitor_plans(self) -> list[TaskPlanRecord]:
+        return self._get_team_store().list_plans(limit=100)
+
+    def monitor_data(self, plan_id: str) -> MonitorSnapshot:
+        store = self._get_team_store()
+        return MonitorSnapshot(
+            plan=store.get_plan(plan_id),
+            tasks=tuple(store.list_tasks(plan_id)),
+            events=tuple(store.list_events(plan_id=plan_id, limit=200)),
+            agents=self.agent_registry.available(),
+            resources=self.resources.snapshot(),
+            worktrees=tuple(store.list_worktrees(plan_id=plan_id)),
+        )
+
+    def recovery_summary(self) -> RecoverySummary:
+        return self._get_team_store().recover_incomplete_tasks()
+
+    def _get_team_store(self) -> TaskStore:
+        if self._team_store is None:
+            self._team_store = TaskStore(self.workspace.root)
+        return self._team_store
+
     def run_team(self, task: str) -> MultiAgentReport:
         if not task.strip():
             raise UsageError("task 不能为空", error_type="empty_task")
@@ -382,13 +441,31 @@ class TuiController:
             raise UsageError("任务执行中不能启动多 Agent 任务", error_type="busy")
         self._busy = True
         self._state = "team_starting"
+        plan = None
+        store = None
         try:
-            tasks = decompose_minimal(task, allowed_files=self.allowed_files)
+            store = self._get_team_store()
+            plan = store.create_plan(task, self.workspace.root)
+            tasks = [
+                replace(task_item, plan_id=plan.plan_id)
+                for task_item in decompose_minimal(task, allowed_files=self.allowed_files)
+            ]
+            worktree_manager = None
+            if self.allowed_files:
+                worktree_manager = WorktreeManager(
+                    self.workspace.root,
+                    store,
+                    baseline_required_paths=("src/dca/multiagent/worktree.py",),
+                )
+                self._worktree_manager = worktree_manager
             executor = SessionSubTaskExecutor(
                 self.workspace,
                 self.model,
                 approval_handler=self._approval_handler,
                 model_label=self.model_label,
+                registry=self.agent_registry,
+                resources=self.resources,
+                worktree_manager=worktree_manager,
             )
 
             def on_task_event(event: SubTaskEvent) -> None:
@@ -409,6 +486,8 @@ class TuiController:
                 executor,
                 config=MultiAgentConfig(),
                 on_event=on_task_event,
+                store=store,
+                plan_id=plan.plan_id,
             )
             self._team_coordinator = report
             result = report.run(task, tasks)
@@ -417,22 +496,51 @@ class TuiController:
             return result
         except Exception:
             self._state = "team_error"
+            if store is not None and plan is not None:
+                with suppress(Exception):
+                    store.update_plan_status(plan.plan_id, "failed")
             raise
         finally:
             self._team_coordinator = None
             self._busy = False
 
     def team_summary(self) -> str:
-        if self.last_team is None:
+        snapshot = self.resources.snapshot()
+        resource_line = (
+            f"resources: running={snapshot.running} read={snapshot.read_running} "
+            f"write={snapshot.write_running} waiting={snapshot.waiting}"
+        )
+        if self.last_team is not None:
+            lines = [
+                f"team: {self.last_team.summary} accepted={self.last_team.accepted}",
+                resource_line,
+            ]
+            for task in self.last_team.tasks:
+                lines.append(
+                    f"{task.task_id} [{task.assigned_agent.value}] {task.status.value}"
+                    + (f" error={task.error}" if task.error else "")
+                )
+            if self.last_team.unverified:
+                lines.append("未验证: " + "; ".join(self.last_team.unverified))
+            return "\n".join(lines)
+        try:
+            store = self._get_team_store()
+            plans = store.list_plans(limit=5)
+        except Exception as exc:  # noqa: BLE001
+            return f"没有可读取的多 Agent 任务记录: {type(exc).__name__}: {exc}"
+        if not plans:
             return "没有多 Agent 任务记录。"
-        lines = [f"team: {self.last_team.summary} accepted={self.last_team.accepted}"]
-        for task in self.last_team.tasks:
+        lines = [resource_line]
+        for plan in plans:
             lines.append(
-                f"{task.task_id} [{task.assigned_agent.value}] {task.status.value}"
-                + (f" error={task.error}" if task.error else "")
+                f"{plan.plan_id} [{plan.status}] {plan.user_request[:80]} "
+                f"workspace={plan.workspace}"
             )
-        if self.last_team.unverified:
-            lines.append("未验证: " + "; ".join(self.last_team.unverified))
+            for task in store.list_tasks(plan.plan_id):
+                lines.append(
+                    f"  {task.task_id} [{task.assigned_agent.value}] {task.status.value}"
+                    + (f" error={task.error}" if task.error else "")
+                )
         return "\n".join(lines)
 
     def cancel(self) -> bool:

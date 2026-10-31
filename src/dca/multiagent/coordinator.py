@@ -16,6 +16,8 @@ from dca.multiagent.models import (
     validate_tasks,
 )
 from dca.multiagent.scheduler import SubTaskExecutor, TaskScheduler
+from dca.multiagent.state import StatusTransition
+from dca.multiagent.store import TaskStore
 from dca.services.workspace import WorkspaceService
 
 
@@ -113,11 +115,15 @@ class MultiAgentCoordinator:
         *,
         config: MultiAgentConfig | None = None,
         on_event: Callable[[SubTaskEvent], None] | None = None,
+        store: TaskStore | None = None,
+        plan_id: str = "",
     ) -> None:
         self.workspace = workspace
         self.executor = executor
         self.config = config or MultiAgentConfig()
         self.on_event = on_event
+        self.store = store
+        self.plan_id = plan_id
         self.scheduler: TaskScheduler | None = None
 
     def cancel(self) -> bool:
@@ -127,11 +133,35 @@ class MultiAgentCoordinator:
         return True
 
     def run(self, task: str, tasks: Sequence[SubTask]) -> MultiAgentReport:
+        if self.store is not None and not self.plan_id:
+            raise ValueError("使用 TaskStore 时必须提供 plan_id")
+        if self.store is not None:
+            self.store.save_tasks(tasks, plan_id=self.plan_id)
+            self.store.update_plan_status(self.plan_id, "running")
+
+        def persist(task: SubTask, transition: StatusTransition) -> None:
+            if self.store is None:
+                return
+            self.store.update_task_status(
+                self.plan_id,
+                task.task_id,
+                transition.new,
+                reason=transition.reason,
+                safe_recovery=transition.safe_recovery,
+                retry=transition.retry,
+                error=task.error,
+                error_type=task.error_type,
+                result=task.result,
+                actual_usage=task.actual_usage,
+                verification_evidence=task.verification_evidence,
+            )
+
         scheduler = TaskScheduler(
             list(tasks),
             self.executor,
             config=self.config,
             on_event=self.on_event,
+            on_transition=persist,
         )
         self.scheduler = scheduler
         run = scheduler.run()
@@ -159,6 +189,14 @@ class MultiAgentCoordinator:
             elif item.status in {SubTaskStatus.FAILED, SubTaskStatus.BLOCKED}:
                 unverified.append(f"{item.task_id}: {item.error or item.status.value}")
         accepted = run.succeeded and not conflicts and not unverified and bool(run.tasks)
+        if self.store is not None:
+            if accepted:
+                plan_status = "completed"
+            elif any(item.status is SubTaskStatus.NEEDS_REVIEW for item in run.tasks):
+                plan_status = "needs_review"
+            else:
+                plan_status = "failed"
+            self.store.update_plan_status(self.plan_id, plan_status)
         summary = (
             f"{sum(1 for item in run.tasks if item.status is SubTaskStatus.SUCCEEDED)}/"
             f"{len(run.tasks)} subtasks succeeded"

@@ -15,14 +15,17 @@
 - 能力：理解代码库、改文件、跑命令、跑测试、汇报结果
 
 **当前状态：v0.2.0 最小执行内核 + 生命周期持久化已实现**（2026-10-28）。代码在 `src/dca/`，测试在 `tests/`；
-277 tests passed，覆盖率 84%。仓库记录过一次 DeepSeek 真实模型 smoke（2026-10-28，历史记录，本次未复验；
+327 tests passed，覆盖率 85%。仓库记录过一次 DeepSeek 真实模型 smoke（2026-10-28，历史记录，本次未复验；
 见 README §7.2）；其他 provider 与自动化真实模型 e2e 未验证；Session/Turn/审批 SQLite 持久化与
 LangGraph checkpoint/显式 resume 已实现；代码库地图/检索/上下文与 `codebase` 工具已实现；
 代码修改/范围控制/Diff 审查/验证/有限修复工作流已实现；shell/network 风险门、拒绝指纹、
 敏感 env/路径保护与 `requires_isolation` fail-closed 已实现；Textual TUI、条件式
-token 流、Windows Credential Manager 模型配置、DeepSeek provider/键盘模型菜单与
-受控多 Agent 调度已实现（真实 DeepSeek 连接/工具调用与真实团队 e2e 未验证）；
-guard 图节点、L0、OS/网络隔离、`apply_patch` 等仍未实现，详见 `README.md` §9–§10。
+token 流、Windows Credential Manager 模型配置、DeepSeek provider/键盘模型菜单、
+受控多 Agent 调度、TaskPlan/SubTask/TaskEvent SQLite 持久化、
+AgentRegistry 身份/权限配置、ResourceManager 并发/工作区锁、TaskMonitor
+监控/资源事件与 Git Worktree Coding 隔离已实现
+（真实 DeepSeek 连接/工具调用与真实团队 e2e 未验证）；guard 图节点、L0、
+OS/网络隔离、`apply_patch` 等仍未实现，详见 `README.md` §9–§10。
 
 ---
 
@@ -143,7 +146,9 @@ E:\deepagents-coding-agent\
 ├── AGENTS.md / ARCHITECTURE.md / SECURITY.md / DEVELOPMENT.md / TESTING.md
 ├── adr/
 │   ├── 001-engine-choice.md
-│   └── 002-session-persistence.md
+│   ├── 002-session-persistence.md
+│   ├── 003-concurrency-responsibility.md
+│   └── 004-worktree-isolation.md
 ├── specs/
 │   ├── agent-execution-loop.md
 │   ├── workspace-and-tools.md
@@ -159,6 +164,13 @@ E:\deepagents-coding-agent\
 │   ├── CODE_CHANGE_WORKFLOW.md
 │   ├── MODEL_CONFIG.md
 │   ├── MULTI_AGENT.md
+│   ├── TASK_STATE.md
+│   ├── TASK015C_AUDIT.md
+│   ├── TASK015C_ARCHITECTURE.md
+│   ├── TASK015D_AUDIT.md
+│   ├── TASK015D_ARCHITECTURE.md
+│   ├── TASK015E_AUDIT.md
+│   ├── TASK015E_ARCHITECTURE.md
 │   ├── TUI.md
 │   └── WORKSPACE.md
 ├── src/dca/                  # 已实现主包
@@ -168,7 +180,7 @@ E:\deepagents-coding-agent\
 │   ├── tools/                # 6 个模型工具 + codebase 子模块
 │   ├── workflow/             # 计划、范围、审查、验证、修复、报告
 │   ├── tui/                  # Textual App/Controller/审批/Diff/模型/工作区/团队
-│   ├── multiagent/           # 任务模型、调度器、Session 子 Agent、协调器
+│   ├── multiagent/           # 任务模型、调度器、子 Agent、状态/存储、Registry/Resources/Worktree
 │   ├── model_config.py       # provider×profile、Windows credential、模型工厂
 │   ├── workspace_state.py    # 工作区校验、切换、最近列表持久化
 │   ├── services/

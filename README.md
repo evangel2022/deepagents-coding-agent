@@ -401,18 +401,22 @@ timeout_s = 600
 [ACCEPTANCE_TASK012.md](ACCEPTANCE_TASK012.md)；Task 013 DeepSeek/TUI 模型选择见
 [ACCEPTANCE_TASK013.md](ACCEPTANCE_TASK013.md)；Task 014 工作区切换见
 [ACCEPTANCE_TASK014.md](ACCEPTANCE_TASK014.md)；多 Agent 协作验收见
-[ACCEPTANCE_MULTI_AGENT.md](ACCEPTANCE_MULTI_AGENT.md)。
+[ACCEPTANCE_MULTI_AGENT.md](ACCEPTANCE_MULTI_AGENT.md)；任务状态机与持久化验收见
+[ACCEPTANCE_TASK015B.md](ACCEPTANCE_TASK015B.md)；AgentRegistry/ResourceManager 验收见
+[ACCEPTANCE_TASK015C.md](ACCEPTANCE_TASK015C.md)；TaskMonitor 验收见
+[ACCEPTANCE_TASK015D.md](ACCEPTANCE_TASK015D.md)；Git Worktree 隔离验收见
+[ACCEPTANCE_TASK015E.md](ACCEPTANCE_TASK015E.md)。
 
 Agent 部分使用临时工作区 + 脚本化 fake model；命令与测试执行使用真实子进程
 （同样在临时工作区内，不触碰真实用户文件、不访问网络）。
 
 ```powershell
 uv run python -m pytest -q
-# 277 passed, exit 0
+# 327 passed, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
 uv run python -m coverage report
-# TOTAL 84%；permission 97%，workspace 87%，execution 84%
+# TOTAL 85%；permission 97%，workspace 87%，execution 84%
 
 uv run ruff format --check src tests
 # exit 0
@@ -421,7 +425,7 @@ uv run ruff check src tests
 # exit 0
 
 uv run mypy src
-# Success: no issues found in 65 source files
+# Success: no issues found in 71 source files
 ```
 
 覆盖的验收场景：
@@ -525,7 +529,7 @@ src/dca/
 - `dca session list/show/recover`、`dca resume`、`dca cancel`；
 - 事件 ID / session_id / turn_id、审批 ID、checkpoint 引用；
 - JSONL 审计、密钥打码、完整 Diff 不入审计；
-- 277 个测试、覆盖率 84%。
+- 327 个测试、覆盖率 85%。
 
 ### 未实现（明确边界）
 
@@ -587,6 +591,10 @@ src/dca/
 - 模型配置与 Windows 凭据：`docs/MODEL_CONFIG.md`
 - 工作区选择/切换：`docs/WORKSPACE.md`
 - 多 Agent 协作：`docs/MULTI_AGENT.md`
+- 任务状态机/持久化：`docs/TASK_STATE.md`
+- AgentRegistry/ResourceManager：`docs/TASK015C_ARCHITECTURE.md`
+- TaskMonitor/资源可观测性：`docs/TASK015D_ARCHITECTURE.md`
+- Git Worktree 隔离：`docs/TASK015E_ARCHITECTURE.md`
 - 评测：`evals/run_codebase_eval.py`、`evals/results/codebase_retrieval.json`
 
 本仓库当前是 Git 仓库；工作区的未提交改动需按 PR 流程评审。所有生成文件均在

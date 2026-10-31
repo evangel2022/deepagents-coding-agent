@@ -93,6 +93,38 @@ pending -> ready -> running -> succeeded
 - 总调用上限、总超时、任务数上限；
 - 依赖失败时后继任务进入 `blocked`，不会跳过前置任务。
 
+### AgentRegistry / ResourceManager（Task 015-C）
+
+- `AgentRegistry` 提供四角色 `AgentProfile`；`allowed_tools` 必须是
+  `ROLE_TOOLS[role]` 子集，禁用/能力不匹配时 Executor 不启动模型；
+- `ResourceManager` 在 Executor 启动 Agent 前申请：
+  - 全局并发、只读并发、写并发、每 Agent 并发；
+  - 同一 workspace 写锁；
+  - 等待支持 `CancelToken` 与 timeout；
+- `TaskScheduler` 仍负责依赖、worker 池和既有并发上限；ResourceManager 负责运行期
+  资源策略与 workspace 锁，两者不共享第二套调度队列；
+- 写任务共享工作区时仍互斥；只读任务不获取 workspace 写锁。
+
+详见 `docs/TASK015C_ARCHITECTURE.md`。
+
+TaskMonitor：
+
+- `/monitor` 打开任务监控中心；
+- 计划/子任务/依赖/失败/时间来自 TaskStore；
+- Agent/资源来自 AgentRegistry/ResourceManager；
+- 资源事件写入 TaskEvent，可查看历史；
+- 手动 Refresh 或 `r`；没有实时推送。
+
+详见 `docs/TASK015D_ARCHITECTURE.md`。
+
+Git Worktree：
+
+- Coding 写任务使用 `.dca/worktrees/<task_id>` 和 `dca/task/<task_id>`；
+- Research/Test/Review 继续主工作区只读；
+- 主工作区 dirty 或基线不含所需代码时拒绝创建；
+- 不自动合并、不自动删除；
+- 详见 `docs/TASK015E_ARCHITECTURE.md`。
+
 ## 结果验收
 
 `MultiAgentCoordinator` 不只接受自然语言“已完成”：

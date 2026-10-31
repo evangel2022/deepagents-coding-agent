@@ -119,6 +119,51 @@ OS 进程存活探测、exactly-once。
 - 底层取消是 CancelToken best-effort，不能保证立即中断在途模型请求。
 - 详见 [`docs/MULTI_AGENT.md`](docs/MULTI_AGENT.md)。
 
+### 0.7 多 Agent 任务持久化
+
+- TaskStore 位于 `<workspace>\.dca\multiagent.db`，与 Session `state.db` 分开；
+- 不保存 API Key、访问令牌或不必要的完整模型上下文；
+- 自由文本和事件 payload 经过 redact_text/redact；
+- SQLite 使用参数化 SQL、WAL、busy timeout 和 `BEGIN IMMEDIATE`；
+- 状态与事件同事务；写入失败不得把任务报告为成功；
+- 数据库损坏时报错，不自动清空；
+- 恢复 running 写任务只标 needs_review，不自动重跑。
+- 详见 [`docs/TASK_STATE.md`](docs/TASK_STATE.md)。
+
+### 0.8 AgentRegistry 与 ResourceManager
+
+- AgentProfile 不保存 API Key/密码/令牌；
+- allowed_tools 必须是 `ROLE_TOOLS[role]` 子集，Research/Test/Review 强制只读；
+- `edit_file` 权限仍由 Session/ToolContext/PermissionService/ChangeSetManager 真正执行；
+- 子 Agent 不能通过 Profile 自行扩大权限；
+- ResourceManager 只做并发与工作区写锁，不替代 PermissionService；
+- 同一工作区写任务互斥；不同工作区写任务仍受全局/写上限；
+- 等待资源支持取消/超时，失败时不启动 Agent；
+- Lease 释放幂等，异常路径通过上下文管理器释放；
+- 底层模型线程若无法中断，不强行释放 Lease 让第二个写任务进入，避免并发写。
+- 详见 [`docs/TASK015C_ARCHITECTURE.md`](docs/TASK015C_ARCHITECTURE.md)。
+
+### 0.9 TaskMonitor 事件
+
+- TaskMonitor 只读 TaskStore/AgentRegistry/ResourceManager；
+- 资源事件只保存 task/plan/agent/workspace/write/timestamp/等待时长；
+- 不保存模型消息、API Key、完整敏感上下文；
+- Monitor 的当前资源快照是瞬时数据，不保证重启恢复；
+- 数据库不可用时显示错误，不伪造空成功状态；
+- 详见 [`docs/TASK015D_ARCHITECTURE.md`](docs/TASK015D_ARCHITECTURE.md)。
+
+### 0.10 Git Worktree 隔离
+
+- Worktree 路径限制在仓库 `.dca/worktrees` 下；
+- task_id/分支名使用正则校验；
+- Git 命令使用 argv、固定 cwd、超时和捕获输出，不使用 shell；
+- 默认要求主工作区 clean；基线为明确 commit，并检查必需代码路径；
+- 不覆盖已存在目录/分支；
+- 不自动删除 Worktree；
+- 人工清理必须 `confirm=True`，active/dirty/untracked 拒绝；
+- 只读 Agent 不改用 Worktree；
+- 详见 [`docs/TASK015E_ARCHITECTURE.md`](docs/TASK015E_ARCHITECTURE.md)。
+
 
 ---
 

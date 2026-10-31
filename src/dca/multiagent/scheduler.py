@@ -22,6 +22,7 @@ from dca.multiagent.models import (
     SubTaskStatus,
     validate_tasks,
 )
+from dca.multiagent.state import StatusTransition, TaskStateMachine
 
 _TERMINAL = {
     SubTaskStatus.SUCCEEDED,
@@ -43,6 +44,7 @@ class TaskScheduler:
         *,
         config: MultiAgentConfig | None = None,
         on_event: Callable[[SubTaskEvent], None] | None = None,
+        on_transition: Callable[[SubTask, StatusTransition], None] | None = None,
     ) -> None:
         self.config = config or MultiAgentConfig()
         self.config.validate()
@@ -50,6 +52,7 @@ class TaskScheduler:
         self.tasks = {task.task_id: task for task in tasks}
         self.executor = executor
         self.on_event = on_event
+        self.on_transition = on_transition
         self.events: list[SubTaskEvent] = []
         self._cancel_all = threading.Event()
         self._cancel_events: dict[str, threading.Event] = {
@@ -189,11 +192,11 @@ class TaskScheduler:
                 retryable=False,
             )
         if result.retryable and task.attempt_count <= self.config.max_retries:
-            self._set_status(task, SubTaskStatus.PENDING)
-            self._emit(task, "retry", attempt=task.attempt_count)
             task.result = result
             task.error = result.error
             task.error_type = result.error_type
+            self._set_status(task, SubTaskStatus.PENDING, retry=True, reason="retryable failure")
+            self._emit(task, "retry", attempt=task.attempt_count)
             return
         task.result = result
         task.error = result.error
@@ -250,12 +253,31 @@ class TaskScheduler:
         *,
         error_type: str = "",
         error: str = "",
+        reason: str = "",
+        safe_recovery: bool = False,
+        retry: bool = False,
     ) -> None:
-        task.status = status
+        old = task.status
+        transition = TaskStateMachine.transition(
+            old,
+            status,
+            reason=reason,
+            safe_recovery=safe_recovery,
+            retry=retry,
+        )
         if error_type:
             task.error_type = error_type
         if error:
             task.error = error
+        if self.on_transition is not None:
+            # Persist before publishing/mutating the in-memory success state.
+            self.on_transition(task, transition)
+        task.status = status
+        task.updated_at = transition.timestamp
+        if status is SubTaskStatus.RUNNING and not task.started_at:
+            task.started_at = transition.timestamp
+        if status in _TERMINAL or status is SubTaskStatus.INTERRUPTED:
+            task.finished_at = transition.timestamp
 
     def _emit(self, task: SubTask, message: str, *, attempt: int = 0) -> None:
         event = SubTaskEvent(

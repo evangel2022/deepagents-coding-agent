@@ -15,7 +15,7 @@
 **已实现**：CLI、Textual TUI、Session、Turn 生命周期、Session/Turn/Approval SQLite 持久化、
 Agent Adapter、Tool Layer（6 工具，含 codebase 索引/检索/上下文）、Workspace、
 Execution、Permission/Approval、Event Bus + JSONL 审计、LangGraph SQLite checkpoint
-与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 277 passed，覆盖率 84%。
+与显式恢复、代码修改/范围/Diff 审查/验证/有限修复工作流。测试 306 passed，覆盖率 85%。
 
 与本文设计基线的差异：
 
@@ -346,6 +346,68 @@ class ExecutionService(Protocol):
 
 代码：`src/dca/multiagent/`、`src/dca/tui/controller.py`、`src/dca/tui/app.py`；
 文档：`docs/MULTI_AGENT.md`。
+
+### 3.16 Task State Store（Phase A）
+
+| 项 | 内容 |
+|---|---|
+| **职责** | TaskPlan/SubTask/TaskEvent 状态机、SQLite 事务、重启恢复摘要 |
+| **数据库** | `<workspace>\.dca\multiagent.db`；独立于 Session `state.db` |
+| **状态机** | `TaskStateMachine`；非法转换拒绝；safe_recovery/retry 显式标志 |
+| **事务** | `BEGIN IMMEDIATE`；状态更新与事件同一事务 |
+| **恢复** | running 只读→interrupted；running 写→needs_review；终态保留 |
+| **不负责** | 不重新执行写任务、不自动切换工作区、不合并 Git worktree |
+| **TUI** | 启动恢复摘要；`/tasks` 从 SQLite 读取；`/team` 创建 TaskPlan |
+
+代码：`src/dca/multiagent/state.py`、`src/dca/multiagent/store.py`；
+文档：`docs/TASK_STATE.md`。
+
+### 3.17 AgentRegistry 与 ResourceManager（Task 015-C）
+
+| 项 | 内容 |
+|---|---|
+| **AgentRegistry** | `AgentProfile`；角色/能力/工具/read_only/enabled/timeout 配置 |
+| **权限链** | Profile.allowed_tools → SessionConfig → ToolContext → build_tools；不绕过 ChangeSetManager |
+| **ResourceManager** | 全局/只读/写/每 Agent 并发；工作区写锁；Lease 释放幂等 |
+| **等待** | timeout + CancelToken；等待取消不启动 Agent |
+| **并发分层** | Scheduler 保留依赖/worker 池；ResourceManager 负责运行期策略与 workspace 锁 |
+| **异常** | Lease 上下文管理器释放；持久化失败不发布 succeeded |
+| **限制** | 共享工作区、无 Git Worktree、无硬线程终止 |
+
+代码：`src/dca/multiagent/registry.py`、`src/dca/multiagent/resources.py`、
+`src/dca/multiagent/executor.py`；
+文档：`docs/TASK015C_ARCHITECTURE.md`。
+
+### 3.18 TaskMonitor 与资源可观测性（Task 015-D）
+
+| 项 | 内容 |
+|---|---|
+| **入口** | `/monitor`；`TaskMonitorScreen` |
+| **任务数据** | TaskPlan/SubTask/TaskEvent 从 TaskStore 读取 |
+| **Agent** | AgentRegistry.available；running 任务由 SubTask 派生 |
+| **资源** | ResourceManager.snapshot；资源事件持久化到 TaskEvent |
+| **事件** | task_ready/started/succeeded/failed/cancelled/interrupted/needs_review；resource_waiting/acquired/released |
+| **刷新** | Refresh 按钮或 `r`；无实时推送 |
+| **并发** | 保留 Scheduler + ResourceManager 双层限制；ADR 003 |
+
+代码：`src/dca/tui/task_monitor.py`、`src/dca/multiagent/resources.py`；
+文档：`docs/TASK015D_ARCHITECTURE.md`。
+
+### 3.19 Git Worktree 隔离（Task 015-E）
+
+| 项 | 内容 |
+|---|---|
+| **WorktreeManager** | 每个 Coding 写任务使用 `.dca/worktrees/<task_id>` 和 `dca/task/<task_id>` |
+| **Git 安全** | argv、固定 cwd、timeout、stdout/stderr/退出码、路径/分支校验 |
+| **基线** | 必须为明确 commit；默认要求主工作区 clean；`cat-file` 检查必需路径 |
+| **TaskStore** | schema v3，独立 `task_worktrees` 表，task_id UNIQUE |
+| **Executor** | Worktree 作为 WorkspaceService/SessionConfig/ChangeSetManager 根 |
+| **只读 Agent** | Research/Test/Review 继续使用主工作区只读 |
+| **清理** | 仅人工 confirm；active/dirty/untracked 拒绝；不自动删除 |
+| **不负责** | 自动 Diff 合并、ReviewManager |
+
+代码：`src/dca/multiagent/worktree.py`、`src/dca/multiagent/executor.py`；
+文档：`docs/TASK015E_ARCHITECTURE.md`。
 
 ---
 

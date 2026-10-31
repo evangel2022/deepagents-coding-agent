@@ -229,10 +229,10 @@ AGENTS.md                              (项目指令)
 
 ```text
 uv run python -m pytest -q
-277 passed, 0 skipped, exit 0
+294 passed, 0 skipped, exit 0
 
 uv run python -m coverage run --source=src/dca -m pytest -q
-277 passed, exit 0
+294 passed, exit 0
 uv run python -m coverage report --format=total
 86
 

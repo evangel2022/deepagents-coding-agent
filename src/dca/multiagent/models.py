@@ -21,6 +21,7 @@ class SubTaskStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
     NEEDS_REVIEW = "needs_review"
 
 
@@ -63,6 +64,7 @@ class SubTask:
     title: str
     objective: str
     task_type: str
+    plan_id: str = ""
     parent_task_id: str = ""
     input_context: str = ""
     dependencies: tuple[str, ...] = ()
@@ -80,6 +82,10 @@ class SubTask:
     error: str = ""
     error_type: str = ""
     verification_evidence: tuple[str, ...] = ()
+    created_at: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    updated_at: str = ""
 
     def __post_init__(self) -> None:
         if not self.task_id or not self.task_id.strip():
@@ -115,6 +121,7 @@ class SubTask:
     def public(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
+            "plan_id": self.plan_id,
             "parent_task_id": self.parent_task_id,
             "title": self.title,
             "objective": self.objective,
@@ -127,6 +134,10 @@ class SubTask:
             "error": self.error,
             "verification_evidence": list(self.verification_evidence),
             "actual_usage": self.actual_usage,
+            "created_at": self.created_at,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "updated_at": self.updated_at,
         }
 
 

@@ -12,12 +12,12 @@
 ```text
 命令: uv run python -m pytest -q
 退出码: 0
-摘要: 277 passed（0 skipped）
+摘要: 327 passed（0 skipped）
 
 命令: uv run python -m coverage run --source=src/dca -m pytest -q
       uv run python -m coverage report
 退出码: 0
-摘要: TOTAL 84%；permission 97%，workspace 87%，execution 84%，
+摘要: TOTAL 85%；permission 97%，workspace 87%，execution 84%，
       persistence/store 91%，session/service 96%，checkpoint 87%，
       codebase/context 92%，codebase/index 88%，codebase/search 86%，
       workflow/changeset 86%，workflow/service 87%，workflow/reviewer 88%
@@ -27,7 +27,7 @@
 命令: uv run ruff check src tests
 退出码: 0
 命令: uv run mypy src
-退出码: 0（Success: no issues found in 65 source files）
+退出码: 0（Success: no issues found in 71 source files）
 ```
 
 Agent 测试大部分使用临时工作区与脚本化 fake model；**未调用外部模型 provider**。
@@ -175,6 +175,39 @@ Task 014 工作区测试：
   Research 真实文件不可修改、Coordinator 不把未验证结果当 accepted。
 - `tests/unit/test_tui.py::test_tui_team_command_tracks_real_subtask`：真实 `/team`
   Research 子任务、`/tasks` 状态显示。
+
+Task 015-B 任务状态/持久化测试：
+
+- `tests/unit/test_task_store.py`（17 个）：真实 SQLite 初始化/重开、TaskPlan/SubTask、
+  状态更新、非法转换、状态+事件同事务、并发更新、事件查询、重启读取、
+  running 只读/写恢复、终态保留、pending/ready 保留、workspace 缺失不切换、
+  数据库损坏不清空、持久化失败不发布 succeeded、凭据文本打码。
+- `test_coordinator_persists_plan_status_and_events`：Coordinator 真实写入计划状态/事件。
+- `test_tasks_summary_can_read_persisted_plan`：`/tasks` 从 TaskStore 读取。
+
+Task 015-C Registry/Resource 测试：
+
+- `tests/unit/test_registry_resources.py`（15 个）：AgentProfile/Registry 注册、重复、
+  角色查询、禁用、能力、工具白名单、Research/Test/Review 只读、Coding 授权工具；
+  ResourceManager 全局/读/写/每 Agent 限制、同工作区写互斥、不同工作区并发、
+  只读不阻塞、异常/取消/超时释放、重复释放、12 线程压力、资源事件；
+  Executor 集成、Scheduler worker 等待资源、禁用/资源超时不启动模型。
+- 所有并发测试使用真实 `threading.Thread`，不是纯 Mock。
+
+Task 015-D TaskMonitor 测试：
+
+- `tests/unit/test_task_monitor.py`（4 个）：真实 TaskStore/Registry/Resource 数据读取、
+  历史计划、运行中任务、依赖列、Agent/资源快照、资源事件、失败/待复核、
+  `/monitor` 打开与刷新、数据库不可用提示。
+
+Task 015-E Worktree 测试：
+
+- `tests/unit/test_worktree.py`（14 个）：真实临时 Git 仓库、真实
+  `git worktree add/list/remove`；创建/独立分支/两个任务同名文件隔离/
+  同任务复用/目录与分支冲突/无效 commit/缺失基线/Git 失败/超时/
+  重启发现/孤立检测/主工作区 dirty/未跟踪保护/路径越界/Executor 只在
+  Worktree 写入/人工清理。
+- 测试不依赖当前项目的未提交修改，也不在当前项目创建实际任务 Worktree。
 
 代码库理解测试：
 
@@ -415,7 +448,7 @@ class ScriptedModel(BaseChatModel):
 ```
 命令:  uv run python -m pytest -q
 退出码: 0
-摘要:  277 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
+摘要:  327 passed, 0 skipped（Windows 本机；外部 provider 未调用；本机 loopback
       OpenAI-compatible 集成测试除外；另有手工 DeepSeek smoke）
 ```
 
@@ -452,7 +485,7 @@ class ScriptedModel(BaseChatModel):
 
 | 项 | v1 目标 | 实测 |
 |---|---|---|
-| 整体行覆盖 | ≥ 70% | **84%** |
+| 整体行覆盖 | ≥ 70% | **85%** |
 | `services/permission.py` | ≥ 90% | **97%** |
 | `services/workspace.py` | ≥ 85% | **87%** |
 | `services/execution.py` | ≥ 80% | **84%** |

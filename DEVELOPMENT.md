@@ -11,7 +11,7 @@
 仓库已从“只有设计文档”进入“可运行内核”：
 
 - 代码：`src/dca/`（CLI、Textual TUI、Session/Turn、Agent Adapter、Tools、Workspace/Execution/Permission、Events、Persistence）
-- 测试：`tests/`，277 passed，覆盖率 84%
+- 测试：`tests/`，327 passed，覆盖率 85%
 - 依赖：`deepagents 0.7.32`、`langgraph 1.2.18`、`langchain 1.4.7`、
   `langgraph-checkpoint-sqlite 3.1.2`、`textual 8.2.8`（含 Rich 15.0.0）
 - Python：`.python-version` 固定 `3.12.13`；本机系统 Python 3.14.4 未用于本项目 venv
